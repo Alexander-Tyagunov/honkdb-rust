@@ -180,9 +180,44 @@ fn a_result_of_another_form_is_refused() {
         let error = Server::with_json(text).client().query(&Query::new("things")).unwrap_err();
         assert_eq!(error.kind(), Kind::Protocol, "{to}");
     }
-    let deep = row("\"json\"", &format!("{}{}", "[".repeat(200), "]".repeat(200)));
-    let error = Server::with_json(deep).client().query(&Query::new("things")).unwrap_err();
-    assert_eq!(error.kind(), Kind::Protocol);
+}
+
+#[test]
+fn an_answer_can_have_131_levels() {
+    // The values of a row are in 3 levels of the answer, and an unknown member is in 1.
+    let lists = |count: usize| "[".repeat(count) + &"]".repeat(count);
+    let objects = |count: usize| "{\"a\":".repeat(count) + "1" + &"}".repeat(count);
+    let check = move || {
+        for make in [&lists as &dyn Fn(usize) -> String, &objects] {
+            for kind in ["json", "a type of later"] {
+                let value = make(128);
+                let Value::Json(json) = read(kind, &value).unwrap() else { panic!("no JSON") };
+                assert_eq!(json.as_str(), value);
+                assert_eq!(read(kind, &make(129)).unwrap_err().kind(), Kind::Protocol);
+            }
+            let write = |levels: usize| {
+                let text = SAVED.replacen('{', &format!("{{\"new\":{},", make(levels)), 1);
+                Server::with_json(text).client().write(&insert(), &WriteOptions::new())
+            };
+            assert_eq!(write(130).unwrap().change, Some(7));
+            assert_eq!(write(131).unwrap_err().kind(), Kind::UnknownOutcome);
+            // Many more levels must not end the program.
+            assert_eq!(write(1_000_000).unwrap_err().kind(), Kind::UnknownOutcome);
+        }
+    };
+    // This is the usual stack of a thread. A main thread often has more.
+    std::thread::Builder::new().stack_size(2 << 20).spawn(check).unwrap().join().unwrap();
+}
+
+#[test]
+fn a_name_that_is_there_twice_is_found_among_many() {
+    let names: String = (0..100_000).map(|n| format!("\"n{n}\":[],")).collect();
+    for (last, code) in [("other", None), ("n0", Some("repeated_name"))] {
+        let text = SAVED.replacen('{', &format!("{{\"new\":{{{names}\"{last}\":1}},"), 1);
+        let result = Server::with_json(text).client().write(&insert(), &WriteOptions::new());
+        assert_eq!(result.as_ref().err().and_then(Error::code), code);
+        assert_eq!(result.is_ok(), code.is_none());
+    }
 }
 
 #[test]
@@ -288,15 +323,19 @@ const WRONG_IDS: [&str; 9] = [
 #[test]
 fn a_new_record_can_have_no_id() {
     let three = [insert(), insert(), insert()].concat();
-    let write = |ids: &str, defaults: &str| {
+    let write_with = |headers: &'static [&'static str], ids: &str, defaults: &str| {
         let text = format!(
             r#"{{"committed":true,"inserted_ids":["7",{ids},"9223372036854775807"],"change":3,"types":{{"things":{{"on":"link orders"}}}},"defaults":[{defaults}]}}"#
         );
-        let server = Server::with_json(text);
+        let server = Server::start(move |request| {
+            let reply = Reply::json(request, text.clone());
+            headers.iter().fold(reply, |reply, value| reply.with("Lobster-Replayed", value))
+        });
         let result = server.client().write(&three, &WriteOptions::new());
         assert_eq!(server.requests().len(), 1);
         result
     };
+    let write = |ids: &str, defaults: &str| write_with(&["yes"], ids, defaults);
     // The server can leave out the defaults of a new record.
     let last = r#"{"collection":"things","id":"9223372036854775807","record":{"id":"5","on":"6"}}"#;
     let saved = write(r#""0""#, last).unwrap();
@@ -304,6 +343,15 @@ fn a_new_record_can_have_no_id() {
     let [defaults] = saved.defaults.as_slice() else { panic!("there is not one record") };
     assert_eq!(defaults.id, i64::MAX);
     assert_eq!(defaults.record.get("on"), Some(&Value::Int(6)));
+
+    // Only the stored answer to an earlier request can have "0".
+    let others: [&[&str]; 7] =
+        [&[], &["yes", "yes"], &["yes", "no"], &["no"], &["Yes"], &["1"], &[""]];
+    for headers in others {
+        assert!(write_with(headers, r#""8""#, last).is_ok(), "{headers:?}");
+        let error = write_with(headers, r#""0""#, last).unwrap_err();
+        assert_eq!(error.kind(), Kind::UnknownOutcome, "{headers:?}");
+    }
 
     // The answer is wrong, but the write was sent.
     for wrong in WRONG_IDS {

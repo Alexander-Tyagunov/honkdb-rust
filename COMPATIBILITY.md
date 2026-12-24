@@ -40,17 +40,25 @@ exactly.
 ### Ids
 
 - In `inserted_ids` of a write, `"0"` means "no id", and `WriteResult::inserted_ids` has `None` for it. The other ids
-  keep their places. The server uses it only when it repeats the answer to a write with an `Idempotency-Key`. This
-  client sends no such key.
+  keep their places. The server uses it only when it repeats the answer to a write with an `Idempotency-Key`. The
+  answer then has the header `Lobster-Replayed: yes`. Without this header, or with it twice, `"0"` is wrong here too.
+  This client sends no such key, so an answer with `"0"` normally gives an unknown outcome.
 - In each other place of an answer, `"0"` is not an id, and the answer is wrong. This is also so for a link.
 - An id in an answer has no zero in front, so an answer with `"01"` is wrong.
 - `defaults` can leave out a new record.
+
+A wrong answer to a write that was sent gives an unknown outcome.
 
 A result can have 0 in a column of the type `int`, also when the column has the name `id`.
 
 The client refuses the id 0 and an id with a zero in front before it sends them, also in `Param::link` and `FilePlace`.
 Only a `HistoryRequest` can have the id 0, and the server finds nothing for it. So 11 shared cases do not run with a
 server. `OWN_ID` in `tests/conformance.rs` has their names, and a test shows that the client refuses each of them.
+
+### Levels
+
+The server can store a `json` value with 125 levels, and an answer has it inside its own lists and objects. The client
+reads an answer with at most 131 levels. A request can have at most 64, which is the limit of the server.
 
 ## Rust
 
@@ -66,20 +74,22 @@ these two crates.
 
 ## Tested
 
-On 2026-12-24, `scripts/check.sh` passed for an earlier version of this client, on macOS with an ARM processor, with Rust
-1.88.0 and commit `53f76d83ab85d01c16a49db8d714403e9bb116c5e588160e3fbdf5682c4ffc3b` of LobsterDB. This included the
+On 2026-12-24, `scripts/check.sh` passed for an earlier version of this client, on macOS with an ARM processor, with
+Rust 1.88.0 and commit `53f76d83ab85d01c16a49db8d714403e9bb116c5e588160e3fbdf5682c4ffc3b` of LobsterDB. This included the
 tests with a real server, the shared cases 1.1 that this client can run, and the examples.
 
 Not tested:
 
 - LobsterDB 0.2.0 and the shared cases 1.3
 - `edit`, `try_edit` and `Change::expected`, which are newer than this run
+- The present reader of JSON, with its limits for time and levels, which is newer too
 - Rust 1.85
 - Linux and Windows
 
 ## Differences from the Go client
 
-This part does not cover `edit` and `Change::expected` yet. The other calls and the rules are the same. These parts differ:
+This part does not cover `edit` and `Change::expected` yet. The other calls and the rules are the same. These
+parts differ:
 
 | | Go | Rust |
 | --- | --- | --- |

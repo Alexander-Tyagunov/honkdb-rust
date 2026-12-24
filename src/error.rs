@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::fmt;
 use std::ops::Range;
 
-use crate::json;
+use crate::json::{self, Body};
 
 /// Builds from before the release report 0.1.0 too, so the version of a server does not tell if it has the
 /// header. The client compares only the header.
@@ -116,10 +116,14 @@ impl Error {
         error
     }
 
-    /// The answer to a call is not valid.
-    pub(crate) fn wrong_answer(op: &'static str, body: &[u8]) -> Self {
+    /// The answer to a call is not valid, or the time was over before the client had read it.
+    pub(crate) fn wrong_answer(op: &'static str, body: &Body) -> Self {
+        let has_repeated_name = json::has_repeated_name(body);
+        if body.clock.is_over() {
+            return Self::new(Kind::Timeout, op, "the time was over before the answer was read");
+        }
         let mut error = Self::protocol(op, "the answer is not one of a LobsterDB server");
-        if json::has_repeated_name(body) {
+        if has_repeated_name {
             error.0.code = "repeated_name".to_owned();
             error.0.reason = Cow::Borrowed("a name is there twice in the answer");
         }
@@ -169,7 +173,7 @@ impl Error {
     }
 
     /// Reads the error of the API. Without a code it is not one, and nothing changes.
-    pub(crate) fn add_details(&mut self, body: &[u8]) {
+    pub(crate) fn add_details(&mut self, body: &Body) {
         let Some((code, server)) = read_details(body) else { return };
         self.0.code = code;
         self.0.server = server;
@@ -234,11 +238,11 @@ impl Error {
     }
 }
 
-fn read_details(body: &[u8]) -> Option<(String, ServerText)> {
+fn read_details(body: &Body) -> Option<(String, ServerText)> {
     let answer = json::read_answer(body, &[])?;
     let error = json::read_object(answer.get("error")?, &[])?;
     let code = error.text("code")?;
-    let number = |name| error.get(name).and_then(|raw| raw.parse::<usize>().ok());
+    let number = |name| error.get(name).and_then(|raw| raw.text.parse::<usize>().ok());
     let span = match (number("start"), number("end")) {
         (Some(start), Some(end)) if start <= end => Some(start..end),
         _ => None,

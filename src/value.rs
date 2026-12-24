@@ -7,7 +7,8 @@ use std::str::FromStr;
 
 use crate::error::Error;
 use crate::files::{FileInfo, NewFile};
-use crate::json;
+use crate::json::{self, Raw};
+use crate::scan::Clock;
 use crate::time::{Appointment, Date, Timestamp};
 
 /// The limit of the server for the levels of a request.
@@ -80,18 +81,18 @@ impl Json {
     /// has an object with a name twice.
     pub fn parse(text: impl Into<String>) -> Result<Self, Error> {
         let text = text.into();
-        if !json::is_shallow(&text, MAX_REQUEST_DEPTH) || !json::is_valid(&text) {
+        if !json::is_valid(&text, MAX_REQUEST_DEPTH) {
             return Err(Error::refuse("the text is not valid JSON, or it has too many levels"));
         }
-        if !json::has_unique_names(&text) {
+        if !Raw::new(&text, &Clock::unlimited()).has_unique_names() {
             return Err(Error::refuse("an object in the JSON has a name twice"));
         }
         Ok(Json(text))
     }
 
-    /// Keeps a part of an answer. `serde_json` checked it already.
-    pub(crate) fn from_answer(raw: &str) -> Self {
-        Json(raw.to_owned())
+    /// Keeps a part of an answer, which is valid JSON already.
+    pub(crate) fn from_answer(raw: Raw<'_>) -> Self {
+        Json(raw.text.to_owned())
     }
 
     /// The JSON text.

@@ -186,8 +186,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 `dry_run` saves nothing and shows the records before and after. `preview.more` is the number of records that are not
 in the answer.
 
-`saved.inserted_ids` has one entry for each new record, in the order of the changes. An entry is `None` when the
-server gives no id for that record, for example because the token cannot read it. The record is saved all the same.
+`saved.inserted_ids` has one entry for each new record, in the order of the changes. An entry is `None` only in
+an answer that the server repeats for an `Idempotency-Key`. This client sends no such key, so it is not `None` now.
 
 `saved.defaults` can leave out a new record. Use its `id` to find the record, and not its position.
 
@@ -276,8 +276,9 @@ The text of an error never has a value, the token, the address or a text of the 
 ## Time and repetition
 
 A call has 40 s, and 150 s for a file. `Options::timeout` or `Client::with_timeout` sets another time. It holds for
-the whole call: the lookup of the name, the connection, TLS, the request, the answer and all repetitions. A server
-that sends one byte at a time cannot make it longer.
+the whole call: the lookup of the name, the connection, TLS, the request, the answer, the check of its JSON and all
+repetitions. A server that sends one byte at a time cannot make it longer. When the time ends while the client reads
+the JSON, a read gives `Kind::Timeout`, and a write that was sent gives `Kind::UnknownOutcome`.
 
 The client cannot stop two things in time:
 

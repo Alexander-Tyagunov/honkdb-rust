@@ -6,3 +6,6 @@
   `download_file`, `backup`, `health` and `ready`.
 - `edit` and `try_edit` change a record without the loss of a change that somebody else makes at the same time.
 - `Change::expected` for an update or a delete, and the kind of error `RecordChanged`.
+- The time limit of a call also covers the check of the JSON in the answer.
+- An answer can have 131 levels, so each value that the server can store can be read.
+- `inserted_ids` has `None` only for an answer with `Lobster-Replayed: yes`.

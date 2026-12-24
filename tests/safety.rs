@@ -313,6 +313,18 @@ fn a_malformed_answer_tells_more_than_a_failed_send() {
 }
 
 #[test]
+fn a_large_answer_with_many_levels_is_read_quickly() {
+    let (open, close) = ("[".repeat(120), "]".repeat(120));
+    let values = "{\"a\":[1,\"b\"]},".repeat(1_100_000);
+    let text = EMPTY_QUERY.replacen('{', &format!("{{\"new\":{open}{values}1{close},"), 1);
+    assert!(text.len() > 14 << 20);
+    let db = Server::with_json(text);
+    // The limit is far more than the client needs, also without optimization on a slow computer.
+    let db = db.client().with_timeout(Duration::from_secs(30)).unwrap();
+    query(&db).unwrap();
+}
+
+#[test]
 fn each_attempt_has_a_new_check() {
     let server = Server::start(|request| match request.number % 3 {
         0 => good(request),

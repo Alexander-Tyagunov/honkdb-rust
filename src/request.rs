@@ -4,7 +4,8 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::error::Error;
-use crate::json::{self, ObjectWriter};
+use crate::json::{self, ObjectWriter, Raw};
+use crate::scan::Clock;
 use crate::value::{MAX_REQUEST_DEPTH, Record, Value, is_plain};
 use crate::{Decimal, HistoryRequest};
 
@@ -314,7 +315,8 @@ fn is_wrong_number(value: &Value) -> bool {
     if value.write(&mut raw, 0).is_err() {
         return false;
     }
-    let text = json::read_text(&raw);
+    let clock = Clock::unlimited();
+    let text = Raw::new(&raw, &clock).read_text();
     text.as_deref().unwrap_or(raw.trim()).starts_with(['0', '+', '-'])
 }
 
@@ -406,7 +408,7 @@ fn check_size(body: String) -> Result<String, Error> {
     if body.len() > MAX_REQUEST {
         return Err(Error::refuse("a request can have at most 4 MiB"));
     }
-    if !json::is_shallow(&body, MAX_REQUEST_DEPTH) {
+    if !json::is_valid(&body, MAX_REQUEST_DEPTH) {
         return Err(Error::refuse("a value has too many levels"));
     }
     Ok(body)

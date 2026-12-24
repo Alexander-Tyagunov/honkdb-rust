@@ -41,6 +41,7 @@ mod http;
 mod json;
 mod options;
 mod request;
+mod scan;
 mod time;
 mod transport;
 mod value;

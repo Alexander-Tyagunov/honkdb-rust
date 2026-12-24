@@ -12,8 +12,8 @@ There is no release yet, so only the newest commit gets corrections.
 The [guide](docs/guide.md#connections-and-safety) has the rules for connections, TLS and the token, and also what the
 client cannot do. In short:
 
-- An answer can come from an attacker. The client limits its size, its levels and the number of its values, and a
-  wrong answer is an error, not a panic. The crate forbids `unsafe` code of its own.
+- An answer can come from an attacker. The client limits its size, its levels, the number of its values and
+  the time to read it, and a wrong answer is an error, not a panic. The crate forbids `unsafe` code of its own.
 - The token goes only to the given address, and over plain http only to this computer. It is in no error, no summary
   and no log. The client writes no log. The library that checks the certificate can report its errors through the
   crate `log`, but it never gets the token.

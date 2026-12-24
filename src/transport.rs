@@ -13,8 +13,9 @@ use crate::conn::{Conn, Connector, Lease, Pool};
 use crate::error::{Error, Kind};
 use crate::files;
 use crate::http::{Broken, Head, RequestHead};
-use crate::json;
+use crate::json::{self, Body};
 use crate::options::Options;
+use crate::scan::Clock;
 
 const MAX_ERROR_BODY: usize = 64 << 10;
 const MAX_ATTEMPTS: u32 = 3;
@@ -56,7 +57,7 @@ pub(crate) struct Call<'a> {
 /// A complete answer. It holds its connection until the caller has accepted the body.
 pub(crate) struct Answer<'a> {
     pub head: Head,
-    pub body: Vec<u8>,
+    pub body: Body,
     pub request_id: Option<String>,
     /// Give it back after the body was accepted. Its drop closes the connection.
     pub lease: Lease<'a>,
@@ -207,6 +208,9 @@ impl Transport {
         if is_sent && !head.is_last() && !conn.has_extra() {
             lease.conn = Some(conn);
         }
+        let is_replayed = head.only("lobster-replayed") == Some("yes");
+        // The work on the answer has only the time that is left.
+        let body = Body { bytes: body, clock: Clock::until(end), is_replayed };
         let answer = Answer { head, body, request_id, lease };
         if answer.head.status == 200 { Ok(answer) } else { Err(refused(call, answer)) }
     }
@@ -341,7 +345,10 @@ pub(crate) fn end_after(limit: Duration) -> Instant {
 fn refused(call: &Call<'_>, answer: Answer<'_>) -> Failure {
     let status = answer.head.status;
     let finish = |error: Error| error.with_status(status, answer.request_id.clone());
-    if json::has_repeated_name(&answer.body) {
+    let mut error =
+        finish(Error::new(kind_of(status), call.op, "the answer has no valid error of the API"));
+    error.add_details(&answer.body);
+    if json::has_repeated_name(&answer.body) || answer.body.clock.is_over() {
         // Its meaning is not clear, so it does not tell that a write saved nothing.
         let error = finish(Error::wrong_answer(call.op, &answer.body));
         return Failure {
@@ -349,9 +356,6 @@ fn refused(call: &Call<'_>, answer: Answer<'_>) -> Failure {
             again: Again::Never,
         };
     }
-    let mut error =
-        finish(Error::new(kind_of(status), call.op, "the answer has no valid error of the API"));
-    error.add_details(&answer.body);
     if status == 409 && error.code() == Some("record_changed") {
         error = error.record_changed();
     }
