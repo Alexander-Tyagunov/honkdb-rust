@@ -62,11 +62,10 @@ impl Client {
 
     /// Returns the collections and their fields as text for people and agents.
     pub fn describe(&self) -> Result<String, Error> {
-        let answer = self
-            .transport
-            .send(&Call { can_repeat: true, ..self.get("describe", "/v1/describe") })?;
-        String::from_utf8(answer.body)
-            .map_err(|_| Error::protocol("describe", "the answer is not one of a LobsterDB server"))
+        let call = Call { can_repeat: true, ..self.get("describe", "/v1/describe") };
+        self.read(&call, self.transport.send(&call)?, |body, _| {
+            std::str::from_utf8(body).ok().map(str::to_owned)
+        })
     }
 
     /// Runs a query.
@@ -74,14 +73,14 @@ impl Client {
         let body = query.body()?;
         let call =
             Call { is_read: true, can_repeat: true, ..self.post("query", "/v1/query", &body) };
-        read(&call, self.transport.send(&call)?, answer::read_query)
+        self.read(&call, self.transport.send(&call)?, answer::read_query)
     }
 
     /// Saves all changes, or none of them. It returns when they are on the disk.
     pub fn write(&self, changes: &[Change], options: &WriteOptions) -> Result<WriteResult, Error> {
         let body = request::write_body(changes, options, false)?;
         let call = self.post("write", "/v1/write", &body);
-        read(&call, self.transport.send(&call)?, |body, id| {
+        self.read(&call, self.transport.send(&call)?, |body, id| {
             answer::read_write(body, id, changes.len())
         })
     }
@@ -96,9 +95,10 @@ impl Client {
         let call = Call { is_read: true, ..self.post("dry run", "/v1/write", &body) };
         let answer = self.transport.send(&call)?;
         if !answer::is_dry_run(&answer.body) {
+            self.close();
             return Err(Error::wrong_answer(call.op, &answer.body).unknown());
         }
-        read(&call, answer, answer::read_dry_run)
+        self.read(&call, answer, answer::read_dry_run)
     }
 
     /// Shows who changed what. It needs a token with the role `write`.
@@ -106,7 +106,9 @@ impl Client {
         let body = request::history_body(part)?;
         let call =
             Call { is_read: true, can_repeat: true, ..self.post("history", "/v1/history", &body) };
-        read(&call, self.transport.send(&call)?, |body, id| answer::read_history(body, id, part))
+        self.read(&call, self.transport.send(&call)?, |body, id| {
+            answer::read_history(body, id, part)
+        })
     }
 
     /// Saves a file in a record that exists. It returns the number of the change in the history, as
@@ -130,7 +132,7 @@ impl Client {
             limit: self.file,
             ..self.post("upload", &path, "")
         };
-        read(&call, self.transport.send(&call)?, |body, _| answer::read_upload(body))
+        self.read(&call, self.transport.send(&call)?, |body, _| answer::read_upload(body))
     }
 
     /// Returns the file of a record in memory. It saves nothing: choose the path yourself, and do not make it
@@ -145,15 +147,17 @@ impl Client {
             ..self.get("download", &path)
         })?;
         let name = answer.head.only("content-disposition").and_then(files::download_name);
-        let name =
-            name.ok_or_else(|| Error::protocol("download", "the answer has no valid file name"))?;
+        let Some(name) = name else {
+            self.close();
+            return Err(Error::protocol("download", "the answer has no valid file name"));
+        };
         Ok(File { name, content: answer.body, request_id: answer.request_id })
     }
 
     /// Makes a complete copy on the server. It needs a token with the role `admin`.
     pub fn backup(&self) -> Result<Backup, Error> {
         let call = Call { sends: "", ..self.post("backup", "/v1/backup", "") };
-        read(&call, self.transport.send(&call)?, answer::read_backup)
+        self.read(&call, self.transport.send(&call)?, answer::read_backup)
     }
 
     /// Succeeds while the server runs. It does not send the token.
@@ -176,6 +180,26 @@ impl Client {
             Err(error) if error.kind() == Kind::Busy => Ok(false),
             Err(error) => Err(error),
         }
+    }
+
+    /// Reads the body of an answer. After a write was sent, a defect in the reader must not hide that the
+    /// changes can be saved, so a panic is an error too.
+    fn read<T>(
+        &self,
+        call: &Call<'_>,
+        answer: Answer,
+        read: impl FnOnce(&[u8], String) -> Option<T>,
+    ) -> Result<T, Error> {
+        let Answer { body, request_id, .. } = answer;
+        let result = panic::catch_unwind(AssertUnwindSafe(|| read(&body, request_id)));
+        let error = match result {
+            Ok(Some(value)) => return Ok(value),
+            Ok(None) => Error::wrong_answer(call.op, &body),
+            Err(_) => Error::protocol(call.op, "the client failed with the answer"),
+        };
+        // The connection waits already. After a wrong answer, no other call must use it.
+        self.close();
+        Err(if call.is_read { error } else { error.unknown() })
     }
 
     /// A read without a body, whose answer is a text.
@@ -215,21 +239,4 @@ impl fmt::Debug for Client {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Client")
     }
-}
-
-/// Reads the body of an answer. After a write was sent, a defect in the reader must not hide that the changes
-/// can be saved, so a panic is an error too.
-fn read<T>(
-    call: &Call<'_>,
-    answer: Answer,
-    read: impl FnOnce(&[u8], String) -> Option<T>,
-) -> Result<T, Error> {
-    let Answer { body, request_id, .. } = answer;
-    let result = panic::catch_unwind(AssertUnwindSafe(|| read(&body, request_id)));
-    let error = match result {
-        Ok(Some(value)) => return Ok(value),
-        Ok(None) => Error::wrong_answer(call.op, &body),
-        Err(_) => Error::protocol(call.op, "the client failed with the answer"),
-    };
-    Err(if call.is_read { error } else { error.unknown() })
 }

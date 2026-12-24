@@ -166,8 +166,13 @@ request with its files can have at most 4 MiB.
 | `Protocol` | The answer is not a valid one of a LobsterDB server |
 | `UnknownOutcome` | A write was sent, and it can be saved or not |
 
-`error.code()` is the reason for programs, such as `not_unique`. The code `repeated_name` comes from the client: an
-object of the answer has a name twice, so its meaning is not clear.
+`error.code()` is the reason for programs, such as `not_unique`. Two codes come from the client:
+
+- `repeated_name`: an object of the answer has a name twice, so its meaning is not clear.
+- `request_check_failed`: the answer does not have the check value of the request. Perhaps it belongs to another
+  request, or the server is too old. See [Connections and safety](#connections-and-safety).
+
+A read gives `Protocol` with these codes, and a write that was sent gives `UnknownOutcome`.
 
 The text of an error never has a value, the token, the address or a text of the server. `server_message()` and
 `server_hint()` have the text of the server. It can have data, so do not log it.

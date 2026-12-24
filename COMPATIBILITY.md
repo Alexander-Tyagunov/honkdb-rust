@@ -4,8 +4,9 @@
 
 The client uses version 1 of the HTTP API of LobsterDB.
 
-It needs a server that supports the header `Lobster-Request-Check`. With another server, each call fails with an
-error that names this header. No option turns this off.
+It needs a server that supports the header `Lobster-Request-Check`. With another server, each call fails with the
+code `request_check_failed`, and a write has an unknown outcome. The text of the error names this header. No option
+turns this off.
 
 Tested commits of LobsterDB: none yet.
 

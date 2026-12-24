@@ -28,9 +28,6 @@ pub(crate) const JSON: &str = "application/json";
 
 /// The header that joins an answer to its request.
 const CHECK: &str = "lobster-request-check";
-/// OPEN: name the first version of the server that sends the header, when it has one.
-const WRONG_CHECK: &str = "the answer does not have the check value of the request. This client needs a \
-    LobsterDB server that supports the header Lobster-Request-Check";
 
 /// One call, and what the client can do when it fails.
 pub(crate) struct Call<'a> {
@@ -122,7 +119,7 @@ impl Transport {
         let mut had_wrong_answer = false;
         let mut attempt = 1;
         loop {
-            let failure = match self.once(call, end) {
+            let failure = match self.once(call, end, had_wrong_answer) {
                 Ok(answer) => return Ok(answer),
                 Err(failure) => failure,
             };
@@ -159,8 +156,8 @@ impl Transport {
         Some(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
     }
 
-    /// Sends a call one time.
-    fn once(&self, call: &Call<'_>, end: Instant) -> Result<Answer, Failure> {
+    /// Sends a call one time. After a wrong answer, it must be on a new connection.
+    fn once(&self, call: &Call<'_>, end: Instant, must_be_new: bool) -> Result<Answer, Failure> {
         let not_sent = |broken| {
             let Failure { error, again } = self.failure(call, Problem::Broken(broken));
             Failure { error: error.not_sent(), again }
@@ -172,7 +169,7 @@ impl Transport {
         let head =
             self.head(call, &check).map_err(|error| Failure { error, again: Again::Never })?;
         let mut lease = self.pool.take(end).map_err(|error| not_sent(Broken::Io(error)))?;
-        let (mut conn, is_reused) = match lease.conn.take() {
+        let (mut conn, is_reused) = match lease.conn.take().filter(|_| !must_be_new) {
             Some(conn) => (conn, true),
             None => (self.connector.connect(end).map_err(not_sent)?, false),
         };
@@ -184,15 +181,17 @@ impl Transport {
         let is_sent = sent.is_ok();
         // A server can refuse a request before it has read all of it. Its answer tells more than the failure.
         let received = match (receive(call, &mut conn, &check), sent) {
-            (Err(Problem::Broken(_)), Err(error)) => Err(Problem::Broken(Broken::Io(error))),
+            (Err(Problem::Broken(Broken::Closed | Broken::Io(_))), Err(error)) => {
+                Err(Problem::Broken(Broken::Io(error)))
+            }
             (Ok(_), _) if is_reused && conn.has_extra() => Err(Problem::Late),
             (received, _) => received,
         };
-        let (answer, is_whole) = received.map_err(|problem| {
+        let answer = received.map_err(|problem| {
             let Failure { error, again } = self.failure(call, problem);
             Failure { error: if call.is_read { error } else { error.unknown() }, again }
         })?;
-        if is_sent && is_whole && !answer.head.is_last() && !conn.has_extra() {
+        if is_sent && !answer.head.is_last() && !conn.has_extra() {
             lease.give_back(conn);
         }
         if answer.head.status == 200 { Ok(answer) } else { Err(refused(call, answer)) }
@@ -228,7 +227,9 @@ impl Transport {
             self.close_idle();
         }
         let (kind, reason, again) = match problem {
-            Problem::WrongCheck => (Kind::Protocol, WRONG_CHECK, Again::Once),
+            Problem::WrongCheck => {
+                return Failure { error: Error::wrong_check(call.op), again: Again::Once };
+            }
             Problem::Late => (Kind::Connection, "an answer to another request came", Again::Once),
             Problem::Refused(reason) => (Kind::Protocol, reason, Again::Never),
             Problem::Broken(Broken::Malformed) => {
@@ -272,10 +273,10 @@ fn lost(error: &io::Error) -> (Kind, &'static str, Again) {
     }
 }
 
-/// Reads the answer to a request. The second part tells if all of its body was read.
+/// Reads the complete answer to a request.
 ///
 /// The check comes first: before it, nothing of the answer has a meaning, not even its status.
-fn receive(call: &Call<'_>, conn: &mut Conn, check: &str) -> Result<(Answer, bool), Problem> {
+fn receive(call: &Call<'_>, conn: &mut Conn, check: &str) -> Result<Answer, Problem> {
     let head = conn.read_head()?;
     if head.only(CHECK) != Some(check) {
         return Err(Problem::WrongCheck);
@@ -288,25 +289,22 @@ fn receive(call: &Call<'_>, conn: &mut Conn, check: &str) -> Result<(Answer, boo
     if head.only("lobster-api-version") != Some("1") {
         return Err(Problem::Refused("the answer does not come from the API of LobsterDB"));
     }
-    match head.status {
+    let max = match head.status {
         200 => {
             let kind = head.only("content-type").and_then(files::media_type);
             if kind.as_deref() != Some(call.wants) || head.has("content-encoding") {
                 return Err(Problem::Refused("the answer is not one of a LobsterDB server"));
             }
-            let length = head.length.ok_or(Problem::Refused("the answer has no length"))?;
-            let body = conn.read_body(length, call.max)?;
-            Ok((Answer { head, body, request_id }, true))
+            call.max
         }
-        400.. => {
-            // Without a complete body, the status is still known, but not what it means for a write.
-            let body = head.length.and_then(|length| conn.read_body(length, MAX_ERROR_BODY).ok());
-            let is_whole = body.is_some();
-            Ok((Answer { head, body: body.unwrap_or_default(), request_id }, is_whole))
-        }
+        400.. => MAX_ERROR_BODY,
         // Also a redirect: the client follows none.
-        _ => Err(Problem::Refused("the answer has a status that the server does not use")),
-    }
+        _ => return Err(Problem::Refused("the answer has a status that the server does not use")),
+    };
+    // An error with a wrong frame is no better than another answer with one.
+    let length = head.length.ok_or(Problem::Refused("the answer has no length"))?;
+    let body = conn.read_body(length, max)?;
+    Ok(Answer { head, body, request_id })
 }
 
 /// Returns nothing for a text of another form, because it can come into a log.

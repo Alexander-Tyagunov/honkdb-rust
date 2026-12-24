@@ -210,7 +210,7 @@ fn wrong_checks() -> [fn(&Request, Reply) -> Reply; 5] {
 #[test]
 fn an_answer_without_the_right_check_is_not_used() {
     for wrong in wrong_checks() {
-        // An error, a busy server and a redirect without the check mean no more than a good answer without it.
+        // An error and a busy server without the check mean no more than a good answer without it.
         let replies: [fn(&Request) -> Reply; 4] = [
             good,
             |request| Reply::error(request, 409, "not_unique"),
@@ -230,7 +230,8 @@ fn an_answer_without_the_right_check_is_not_used() {
             assert_eq!(write.kind(), Kind::UnknownOutcome);
             assert_eq!(server.requests().len(), 3, "a write is not repeated");
             for error in [read, write] {
-                assert_eq!((error.status(), error.code(), error.request_id()), (None, None, None));
+                assert_eq!(error.code(), Some("request_check_failed"));
+                assert_eq!((error.status(), error.request_id()), (None, None));
                 assert_eq!(error.server_message(), "");
                 assert!(error.to_string().contains(CHECK), "{error}");
                 check_text(&error);
@@ -274,8 +275,9 @@ fn the_public_calls_check_their_answers_too() {
     let server =
         Server::start(|request| Reply::new(request, 200, "text/plain", "ok").without(CHECK));
     let db = server.client();
-    assert_eq!(db.health().unwrap_err().kind(), Kind::Protocol);
-    assert_eq!(db.ready().unwrap_err().kind(), Kind::Protocol);
+    for error in [db.health().unwrap_err(), db.ready().unwrap_err()] {
+        assert_eq!((error.kind(), error.code()), (Kind::Protocol, Some("request_check_failed")));
+    }
 }
 
 #[test]
@@ -359,6 +361,44 @@ fn a_wrong_frame_is_refused() {
         assert!(start.elapsed() < Duration::from_secs(5));
         assert_eq!(server.requests().len(), 2, "a wrong frame is not repeated");
     }
+}
+
+#[test]
+fn an_error_with_a_wrong_frame_tells_nothing() {
+    let changes: [fn(&Request, Reply) -> Reply; 4] = [
+        |_, reply| reply.with("Content-Length", "1").with("Content-Length", "1"),
+        |_, reply| reply.with("Transfer-Encoding", "gzip"),
+        |_, reply| reply.with("Content-Length", "70000"),
+        // Without a length, only the end of the connection would end the answer.
+        |request, reply| {
+            let text = String::from_utf8(reply.bytes()).unwrap();
+            Reply::raw(request, text.replacen("Content-Length", "X", 1))
+        },
+    ];
+    for change in changes {
+        let server =
+            Server::start(move |request| change(request, Reply::error(request, 409, "not_unique")));
+        let db = server.client();
+        for (error, kind) in [
+            (query(&db).unwrap_err(), Kind::Protocol),
+            (write(&db).unwrap_err(), Kind::UnknownOutcome),
+        ] {
+            assert_eq!((error.kind(), error.status(), error.code()), (kind, None, None));
+        }
+        assert_eq!((server.requests().len(), server.connections()), (2, 2));
+    }
+}
+
+#[test]
+fn a_connection_with_a_wrong_answer_is_not_used_again() {
+    let server = Server::with_json("{}");
+    let db = server.client();
+    assert_eq!(query(&db).unwrap_err().kind(), Kind::Protocol);
+    assert_eq!(write(&db).unwrap_err().kind(), Kind::UnknownOutcome);
+    let dry = db.dry_run(&[Change::delete("things", 1)], &WriteOptions::new()).unwrap_err();
+    assert_eq!(dry.kind(), Kind::UnknownOutcome);
+    assert_eq!((server.requests().len(), server.connections()), (3, 3));
+    server.wait_until_free();
 }
 
 #[test]

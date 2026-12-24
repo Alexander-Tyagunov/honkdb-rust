@@ -6,6 +6,10 @@ use std::ops::Range;
 
 use crate::json;
 
+/// OPEN: name the first version of the server that sends the header, when it has one.
+const WRONG_CHECK: &str = "the answer does not have the check value of the request. This client needs a \
+    LobsterDB server that supports the header Lobster-Request-Check";
+
 /// What a program can do about an [`Error`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -99,7 +103,14 @@ impl Error {
         Self::new(Kind::Protocol, op, reason)
     }
 
-    /// The answer to a call is not valid. The code is the only one that comes from this crate.
+    /// The answer does not belong to the request, or the server does not know the check.
+    pub(crate) fn wrong_check(op: &'static str) -> Self {
+        let mut error = Self::protocol(op, WRONG_CHECK);
+        error.0.code = "request_check_failed".to_owned();
+        error
+    }
+
+    /// The answer to a call is not valid.
     pub(crate) fn wrong_answer(op: &'static str, body: &[u8]) -> Self {
         let mut error = Self::protocol(op, "the answer is not one of a LobsterDB server");
         if json::has_repeated_name(body) {
@@ -155,8 +166,11 @@ impl Error {
     }
 
     /// The reason for programs, such as `"not_unique"`. The server can have codes that are not in its
-    /// documentation yet. The code `"repeated_name"` comes from this crate: an object of the answer has a name
-    /// twice, so its meaning is not clear.
+    /// documentation yet.
+    ///
+    /// Two codes come from this crate. `"repeated_name"`: an object of the answer has a name twice, so its
+    /// meaning is not clear. `"request_check_failed"`: the answer does not have the value of
+    /// `Lobster-Request-Check` that the request had.
     pub fn code(&self) -> Option<&str> {
         Some(self.0.code.as_str()).filter(|code| !code.is_empty())
     }
