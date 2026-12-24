@@ -2,6 +2,9 @@
 
 use std::time::{Duration, Instant, SystemTime};
 
+/// A longer limit is the same for a program, and it always fits the clock.
+const MAX_LIMIT: Duration = Duration::from_secs(365 * 24 * 3600);
+
 /// One moment on two clocks. On some systems, the first clock stands still while the computer sleeps. The second
 /// one goes on, but a person or a program can change it.
 #[derive(Clone, Copy)]
@@ -22,6 +25,30 @@ impl Moment {
     #[cfg(test)]
     pub fn moved(self, steady: Duration, ahead: Duration, back: Duration) -> Self {
         Moment { steady: self.steady + steady, time: self.time + ahead - back }
+    }
+}
+
+/// The time limit of one call, with all that belongs to it.
+#[derive(Clone, Copy)]
+pub(crate) struct Limit {
+    /// The end on the first clock, for all that waits.
+    pub end: Instant,
+    start: Moment,
+    most: Duration,
+}
+
+impl Limit {
+    pub fn new(start: Moment, most: Duration) -> Self {
+        let most = most.min(MAX_LIMIT);
+        Limit { end: start.steady.checked_add(most).unwrap_or(start.steady), start, most }
+    }
+
+    /// Returns the time that is left, or 0 when one of the two clocks says that it is over. When the clock of the
+    /// computer went back, only the first clock counts.
+    pub fn left(self, now: Moment) -> Duration {
+        let steady = now.steady.saturating_duration_since(self.start.steady);
+        let time = now.time.duration_since(self.start.time).unwrap_or_default();
+        self.most.saturating_sub(steady.max(time))
     }
 }
 
@@ -69,6 +96,27 @@ mod tests {
         ] {
             let now = start.moved(steady, ahead, back);
             assert_eq!(start.is_within(most, now), expected, "{steady:?} {ahead:?} {back:?}");
+        }
+    }
+
+    #[test]
+    fn a_limit_ends_with_the_first_of_both_clocks() {
+        let seconds = Duration::from_secs;
+        let start = Clocks::default().now();
+        let limit = Limit::new(start, seconds(40));
+        for (steady, ahead, back, left) in [
+            (0, 0, 0, 40),
+            (30, 10, 0, 10),
+            (10, 30, 0, 10),
+            (40, 0, 0, 0),
+            (0, 40, 0, 0),
+            (0, 4000, 0, 0),
+            (0, 0, 4000, 40),
+            (30, 0, 4000, 10),
+            (40, 0, 4000, 0),
+        ] {
+            let now = start.moved(seconds(steady), seconds(ahead), seconds(back));
+            assert_eq!(limit.left(now), seconds(left), "{steady} {ahead} {back}");
         }
     }
 }

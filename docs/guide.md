@@ -207,8 +207,8 @@ know dry runs, and saved the changes.
 Find out with a query for something that only this write has, such as the number of an order. Send the changes
 again only when it is not there.
 
-When the client could not connect, or the TLS handshake failed, the error ends with "nothing was sent". Then
-nothing is saved.
+When the client could not connect, the TLS handshake failed, or the time was over before the client sent the write,
+the error ends with "nothing was sent" or "nothing was saved". Then nothing is saved.
 
 ### Send a write again
 
@@ -328,9 +328,14 @@ The client cannot stop two things in time:
   network for that, for example to look for a certificate that was taken back. So a call can take longer. On Linux,
   and always with `Options::root_cas`, the client checks the certificate itself, without the network.
 
-**When the computer sleeps during a call**, the clock for the time limit can stand still, for example on macOS and
-Linux. The call then goes on after the sleep with the time that was left, so a write that was not sent yet can be sent
-then. A write that was sent already is not sent again, except with `Options::write_keys` and by its rule for two clocks.
+**When the computer sleeps during a call**, the steady clock of the program can stand still, for example on macOS and
+Linux. So the client also looks at the clock of the computer, directly before each try of each call. When one of the two
+says that the time is over, it does not send, and the error is `Kind::Timeout`. After a write was sent, it is
+`Kind::UnknownOutcome`. When the clock of the computer went back before the first try, only the steady one counts.
+
+A small gap stays: the computer can fall asleep between this check and the sending. So a write can arrive late, after
+the sleep. `Change::expected` protects newer data then: the server saves nothing when the record has other values now.
+`edit` always does this.
 
 The client repeats only `describe`, `query`, `history`, `download_file`, `health` and `ready`, with at most three
 attempts:

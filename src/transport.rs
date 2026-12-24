@@ -4,7 +4,7 @@
 use std::io;
 use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use rustls::crypto::CryptoProvider;
 use zeroize::Zeroizing;
@@ -16,7 +16,7 @@ use crate::files;
 use crate::http::{Broken, Head, RequestHead};
 use crate::json::{self, Body};
 use crate::key::WriteKey;
-use crate::moment::Clocks;
+use crate::moment::{Clocks, Limit};
 use crate::options::Options;
 use crate::scan::{Clock, Excess};
 
@@ -25,8 +25,6 @@ pub(crate) const MAX_ATTEMPTS: u32 = 3;
 /// The server asks for 5 s. A wrong value must not hold the caller for long.
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(10);
 const FIRST_DELAY: Duration = Duration::from_millis(200);
-/// A longer limit is the same for a program, and it always fits the clock.
-const MAX_LIMIT: Duration = Duration::from_secs(365 * 24 * 3600);
 
 pub(crate) const JSON: &str = "application/json";
 
@@ -76,7 +74,7 @@ pub(crate) struct Transport {
     connector: Connector,
     pool: Pool,
     provider: Arc<CryptoProvider>,
-    /// Tells the age of a key and of an answer about keys. The time limit of a call is another thing.
+    /// For the time limit of a call, and the age of a key and of an answer about keys.
     pub clocks: Clocks,
 }
 
@@ -139,15 +137,21 @@ impl Transport {
 
     /// Sends a call, and sends a read again after a failure that can go away. One limit holds for all of it.
     pub fn send(&self, call: &Call<'_>) -> Result<Answer<'_>, Error> {
-        self.send_until(call, end_after(call.limit))
+        self.send_until(call, self.start(call.limit))
     }
 
-    /// Is [`Transport::send`] for a call that is a part of a longer one. The limit of the call has no meaning.
-    pub fn send_until(&self, call: &Call<'_>, end: Instant) -> Result<Answer<'_>, Error> {
+    /// Starts the time limit of a call.
+    pub fn start(&self, most: Duration) -> Limit {
+        Limit::new(self.clocks.now(), most)
+    }
+
+    /// Is [`Transport::send`] for a call that is a part of a longer one, whose limit holds. That of the call has no
+    /// meaning.
+    pub fn send_until(&self, call: &Call<'_>, limit: Limit) -> Result<Answer<'_>, Error> {
         let mut had_wrong_answer = false;
         let mut attempt = 1;
         loop {
-            let failure = match self.once(call, end, had_wrong_answer) {
+            let failure = match self.once(call, limit, had_wrong_answer) {
                 Ok(answer) => return Ok(answer),
                 Err(failure) => failure,
             };
@@ -159,7 +163,7 @@ impl Transport {
                 }
                 Again::Once | Again::Never => return Err(failure.error),
             };
-            if !call.can_repeat || attempt == MAX_ATTEMPTS || !self.wait(attempt, least, end) {
+            if !call.can_repeat || attempt == MAX_ATTEMPTS || !self.wait(attempt, least, limit) {
                 return Err(failure.error);
             }
             attempt += 1;
@@ -167,9 +171,9 @@ impl Transport {
     }
 
     /// Waits before the next attempt. It returns false at once when there is no time for that.
-    pub fn wait(&self, attempt: u32, least: Duration, end: Instant) -> bool {
+    pub fn wait(&self, attempt: u32, least: Duration, limit: Limit) -> bool {
         let delay = least + self.random_delay(attempt);
-        let is_in_time = end.saturating_duration_since(Instant::now()) > delay;
+        let is_in_time = limit.left(self.clocks.now()) > delay;
         if is_in_time {
             thread::sleep(delay);
         }
@@ -209,7 +213,7 @@ impl Transport {
     pub fn once(
         &self,
         call: &Call<'_>,
-        end: Instant,
+        limit: Limit,
         must_be_new: bool,
     ) -> Result<Answer<'_>, Failure> {
         let not_sent = |broken| {
@@ -220,21 +224,28 @@ impl Transport {
             return Err(Failure::new(no_random(call.op), Again::Never));
         };
         let head = self.head(call, &check).map_err(|error| Failure::new(error, Again::Never))?;
-        let mut lease = self.pool.take(end).map_err(|error| not_sent(Broken::Io(error)))?;
+        let mut lease = self.pool.take(limit.end).map_err(|error| not_sent(Broken::Io(error)))?;
         let (mut conn, is_reused) = match lease.conn.take().filter(|_| !must_be_new) {
             Some(conn) => (conn, true),
-            None => (self.connector.connect(end).map_err(not_sent)?, false),
+            None => (self.connector.connect(limit.end).map_err(not_sent)?, false),
         };
-        // The computer can sleep in each step before this one. So the age is checked here, and the next step sends.
-        if must_be_new && call.key.is_some_and(|key| !key.can_repeat(self.clocks.now())) {
-            let error =
-                Error::new(Kind::Timeout, call.op, "it is too late to send the write again");
-            return Err(Failure::new(error.not_sent(), Again::Never));
+        // The computer can sleep in each step before this one. So each try is checked here, and the next step sends.
+        let now = self.clocks.now();
+        let too_late = if limit.left(now).is_zero() {
+            Some("the time is over")
+        } else if must_be_new && call.key.is_some_and(|key| !key.can_repeat(now)) {
+            Some("it is too late to send the write again")
+        } else {
+            None
+        };
+        if let Some(reason) = too_late {
+            let error = Error::new(Kind::Timeout, call.op, reason).not_sent();
+            return Err(Failure::new(error, Again::Never));
         }
 
         // From here on, the server can have a part of the request. So no failure says that nothing was sent,
         // also when the first byte failed.
-        let sent = conn.send(end, &head, call.body.unwrap_or_default());
+        let sent = conn.send(limit.end, &head, call.body.unwrap_or_default());
         drop(head);
         let is_sent = sent.is_ok();
         // A server can refuse a request before it has read all of it. Its answer tells more than the failure.
@@ -261,7 +272,7 @@ impl Transport {
         }
         let is_replayed = head.only("lobster-replayed") == Some("yes");
         // The work on the answer has only the time that is left.
-        let body = Body { bytes: body, clock: Clock::until(end), is_replayed };
+        let body = Body { bytes: body, clock: Clock::until(limit.end), is_replayed };
         let answer = Answer { head, body, request_id, lease };
         if answer.head.status == 200 { Ok(answer) } else { Err(refused(call, answer)) }
     }
@@ -404,11 +415,6 @@ fn read_request_id(head: &Head) -> Option<String> {
     let is_id =
         |id: &&str| id.len() == 32 && id.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'));
     head.only("lobster-request-id").filter(is_id).map(str::to_owned)
-}
-
-pub(crate) fn end_after(limit: Duration) -> Instant {
-    let start = Instant::now();
-    start.checked_add(limit.min(MAX_LIMIT)).unwrap_or(start)
 }
 
 /// Makes the error for a status from 400 on.

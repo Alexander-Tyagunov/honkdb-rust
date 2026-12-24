@@ -14,7 +14,7 @@ use crate::files::{self, File, FilePlace, NewFile};
 use crate::json::Body;
 use crate::options::{self, Options};
 use crate::request::{self, Change, Query, WriteOptions};
-use crate::transport::{self, Answer, Call, JSON, Transport};
+use crate::transport::{Answer, Call, JSON, Transport};
 use crate::write::Support;
 
 /// The server stops at 16 MiB.
@@ -88,8 +88,9 @@ impl Client {
     /// An update without [`Change::expected`] replaces the values, also when somebody else changed them a
     /// moment ago. [`Client::edit`] does not.
     pub fn write(&self, changes: &[Change], options: &WriteOptions) -> Result<WriteResult, Error> {
+        let limit = self.transport.start(self.call);
         let body = request::write_body(changes, options, false)?;
-        self.save("write", &body, changes.len(), transport::end_after(self.call))
+        self.save("write", &body, changes.len(), limit)
     }
 
     /// Checks the changes and shows what they would do. It saves nothing.

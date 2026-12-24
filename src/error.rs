@@ -181,8 +181,10 @@ impl Error {
 
     /// Tells that a call with a write ended before its write. An error of the server says it itself.
     pub(crate) fn nothing_saved(mut self) -> Self {
-        if self.0.code.is_empty() && matches!(self.0.kind, Kind::Connection | Kind::Timeout) {
-            self.0.reason.to_mut().push_str(", and nothing was saved");
+        const END: &str = ", and nothing was saved";
+        let is_from_client = matches!(self.0.kind, Kind::Connection | Kind::Timeout);
+        if self.0.code.is_empty() && is_from_client && !self.0.reason.ends_with(END) {
+            self.0.reason.to_mut().push_str(END);
         }
         self
     }
