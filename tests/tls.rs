@@ -59,6 +59,8 @@ fn config(
     key: &KeyPair,
     versions: &[&'static SupportedProtocolVersion],
 ) -> ServerConfig {
+    // The client uses the same one, and src/transport.rs tells why.
+    #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let key = PrivateKeyDer::try_from(key.serialize_der()).unwrap();
     ServerConfig::builder_with_provider(provider)

@@ -260,8 +260,8 @@ mod tests {
 
     #[test]
     fn a_refusal_or_a_panic_of_the_reader_closes_the_connection() {
-        let readers: [fn(&[u8], Option<String>) -> Option<()>; 2] =
-            [|_, _| None, |_, _| panic!("a defect in the reader")];
+        type Reader = fn(&[u8], Option<String>) -> Option<()>;
+        let readers: [Reader; 2] = [|_, _| None, |_, _| panic!("a defect in the reader")];
         for reader in readers {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let url = format!("http://{}", listener.local_addr().unwrap());

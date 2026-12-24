@@ -25,6 +25,9 @@ The tests are written for this version of LobsterDB:
 `conformance/` has an unchanged copy of these cases and of `openapi.yaml`. `tests/conformance.rs` runs 98 of the 219
 cases. It lists each of the others with the reason, in most cases because the client has no call for the route.
 
+The server at this commit rounds a number with many digits inside a `json` value, so the test
+`a_json_number_keeps_each_digit` does not run.
+
 ### From a later version of the API
 
 These rules for ids come from a later version of the API than the commit above, and the shared cases do not have them:

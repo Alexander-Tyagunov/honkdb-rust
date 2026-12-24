@@ -102,6 +102,8 @@ impl From<Broken> for Problem {
 
 impl Transport {
     pub fn new(address: Address, token: Token, options: Options) -> Result<Self, Error> {
+        // rustls marks it as deprecated only because ring has no post-quantum key exchange. The guide tells this.
+        #[allow(deprecated)]
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         Ok(Transport {
             host: address.authority(),
