@@ -28,8 +28,8 @@ const MAX_LIST_ITEMS: usize = 10_000;
 pub struct Query {
     text: String,
     params: BTreeMap<String, Param>,
-    max_rows: u32,
-    zone: String,
+    max_rows: Option<u32>,
+    zone: Option<String>,
 }
 
 impl Query {
@@ -45,15 +45,16 @@ impl Query {
         self
     }
 
-    /// Limits the rows of the result. 0 means the default of the server.
+    /// Limits the rows of the result. Without this call, the server uses its own limit.
     pub fn max_rows(mut self, rows: u32) -> Self {
-        self.max_rows = rows;
+        self.max_rows = Some(rows);
         self
     }
 
-    /// Sets the time zone of this query, such as `Europe/Berlin`. The default is that of the database.
+    /// Sets the time zone of this query, such as `Europe/Berlin`. Without this call, the server uses that of
+    /// the database.
     pub fn zone(mut self, zone: impl Into<String>) -> Self {
-        self.zone = zone.into();
+        self.zone = Some(zone.into());
         self
     }
 
@@ -75,11 +76,11 @@ impl Query {
             }
             params.end();
         }
-        if self.max_rows > 0 {
-            request.name("max_rows").push_str(&self.max_rows.to_string());
+        if let Some(rows) = self.max_rows {
+            request.name("max_rows").push_str(&rows.to_string());
         }
-        if !self.zone.is_empty() {
-            json::write_text(request.name("zone"), &self.zone);
+        if let Some(zone) = &self.zone {
+            json::write_text(request.name("zone"), zone);
         }
         request.end();
         check_size(body)
@@ -283,7 +284,7 @@ impl fmt::Debug for Change {
 #[derive(Clone, Default)]
 #[must_use]
 pub struct WriteOptions {
-    reason: String,
+    reason: Option<String>,
 }
 
 impl WriteOptions {
@@ -294,7 +295,7 @@ impl WriteOptions {
 
     /// Tells others in the history why the change was made.
     pub fn reason(mut self, reason: impl Into<String>) -> Self {
-        self.reason = reason.into();
+        self.reason = Some(reason.into());
         self
     }
 }
@@ -325,8 +326,8 @@ pub(crate) fn write_body(
     if is_dry_run {
         request.name("dry_run").push_str("true");
     }
-    if !options.reason.is_empty() {
-        json::write_text(request.name("reason"), &options.reason);
+    if let Some(reason) = &options.reason {
+        json::write_text(request.name("reason"), reason);
     }
     request.end();
     check_size(body)
@@ -335,22 +336,22 @@ pub(crate) fn write_body(
 pub(crate) fn history_body(part: &HistoryRequest) -> Result<String, Error> {
     let mut body = String::new();
     let mut request = ObjectWriter::start(&mut body);
-    if !part.collection.is_empty() {
-        json::write_text(request.name("collection"), &part.collection);
+    if let Some(collection) = &part.collection {
+        json::write_text(request.name("collection"), collection);
     }
     let numbers = [
         ("id", part.id),
         ("change", part.change),
         ("before", part.before),
-        ("limit", part.limit.into()),
+        ("limit", part.limit.map(i64::from)),
     ];
     for (name, number) in numbers {
+        let Some(number) = number else { continue };
         if number < 0 {
             return Err(Error::refuse("a number of a history request must not be negative"));
         }
-        if number > 0 {
-            request.name(name).push_str(&number.to_string());
-        }
+        // The server refuses 0 itself, so a wrong number never means "not set".
+        request.name(name).push_str(&number.to_string());
     }
     request.end();
     check_size(body)
@@ -403,7 +404,7 @@ mod tests {
     #[test]
     fn a_write_has_each_type_of_value() {
         let mut file = NewFile::new("a.txt", "abc");
-        file.media_type = "text/plain".to_owned();
+        file.media_type = Some("text/plain".to_owned());
         let record = Record::from([
             ("a", Json::parse("{\"x\": 1.0000000000000000001}").unwrap().into()),
             ("b", file.into()),
@@ -458,6 +459,35 @@ mod tests {
         }
         let many = (0..1001).fold(Query::new(""), |query, n| query.param(format!("p{n}"), n));
         assert!(many.body().is_err());
-        assert!(history_body(&HistoryRequest { id: -1, ..Default::default() }).is_err());
+        assert!(history_body(&HistoryRequest { id: Some(-1), ..Default::default() }).is_err());
+    }
+
+    #[test]
+    fn zero_and_an_empty_text_are_values() {
+        assert_eq!(Query::new("a").body().unwrap(), r#"{"query":"a"}"#);
+        let query = Query::new("a").max_rows(0).zone("");
+        assert_eq!(query.body().unwrap(), r#"{"query":"a","max_rows":0,"zone":""}"#);
+
+        assert_eq!(history_body(&HistoryRequest::default()).unwrap(), "{}");
+        let part = HistoryRequest {
+            collection: Some(String::new()),
+            id: Some(0),
+            change: Some(0),
+            before: Some(0),
+            limit: Some(0),
+        };
+        let expected = r#"{"collection":"","id":0,"change":0,"before":0,"limit":0}"#;
+        assert_eq!(history_body(&part).unwrap(), expected);
+
+        let write = |options: WriteOptions, file: &NewFile| {
+            let record = Record::from([("scan", file.clone().into())]);
+            write_body(&[Change::insert("a", record)], &options, false).unwrap()
+        };
+        let mut file = NewFile::new("a.txt", "");
+        let text = write(WriteOptions::new(), &file);
+        assert!(!text.contains("reason") && !text.contains("type"), "{text}");
+        file.media_type = Some(String::new());
+        let text = write(WriteOptions::new().reason(""), &file);
+        assert!(text.contains(r#""reason":"""#) && text.contains(r#""type":"""#), "{text}");
     }
 }

@@ -42,6 +42,9 @@ the value, so a value cannot change the query.
 `result.rows` has the values in the order of `result.columns`. `result.stats.truncated` is true when the limit of
 rows removed some. `result.request_id` finds the call in the log of the server.
 
+`None` always means "not set" in a request, and "the server did not send it" in an answer. The client sends 0 and an
+empty text as they are.
+
 ## Values
 
 | LobsterDB | In a result or a record | For a field in `param` |
@@ -176,7 +179,7 @@ request with its files can have at most 4 MiB.
 A read gives `Protocol` with these codes, and a write that was sent gives `UnknownOutcome`.
 
 The text of an error never has a value, the token, the address or a text of the server. `server_message()` and
-`server_hint()` have the text of the server. It can have data, so do not log it.
+`server_hint()` have the text of the server, if it sent one. It can have data, so do not log it.
 
 ## Time and repetition
 

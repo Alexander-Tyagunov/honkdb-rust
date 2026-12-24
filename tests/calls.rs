@@ -52,13 +52,13 @@ fn each_call_sends_its_request() {
     let place = FilePlace::new("my things", 3, "scan/é");
     assert_eq!(db.describe().unwrap(), "products");
     assert!(db.query(&Query::new("things")).unwrap().rows.is_empty());
-    assert_eq!(db.write(&insert(), &WriteOptions::new()).unwrap().change, 7);
+    assert_eq!(db.write(&insert(), &WriteOptions::new()).unwrap().change, Some(7));
     assert_eq!(db.dry_run(&insert(), &WriteOptions::new()).unwrap().more, 2);
     assert!(db.history(&HistoryRequest::default()).unwrap().changes.is_empty());
     let mut upload = NewFile::new("é \r.txt", "abc");
     assert_eq!(db.upload_file(&place, &upload).unwrap_err().kind(), Kind::Request);
     upload.name = "é b.txt".to_owned();
-    assert_eq!(db.upload_file(&place, &upload).unwrap(), 7);
+    assert_eq!(db.upload_file(&place, &upload).unwrap(), Some(7));
     let file = db.download_file(&place).unwrap();
     assert_eq!((file.name.as_str(), file.content.as_slice()), ("a b.txt", [0, 255].as_slice()));
     assert_eq!(db.backup().unwrap().records, 4);
@@ -128,9 +128,10 @@ fn a_result_keeps_each_digit() {
     let Value::File(file) = &row[10] else { panic!("it is not a file") };
     assert_eq!(file.size, 9_007_199_254_740_993);
     assert_eq!(row[11], Value::Null);
-    assert_eq!((result.stats.scanned, result.stats.truncated), (3, true));
-    assert_eq!(result.stats.elapsed, Duration::from_micros(1500));
-    assert_eq!(result.request_id, format!("{:032x}", 1));
+    assert_eq!(result.stats.plan.as_deref(), Some("scan"));
+    assert_eq!((result.stats.scanned, result.stats.truncated), (Some(3), true));
+    assert_eq!(result.stats.elapsed, Some(Duration::from_micros(1500)));
+    assert_eq!(result.request_id, Some(format!("{:032x}", 1)));
     assert_eq!(result.records().unwrap()[0].get("c4"), Some(&exact("1.50")));
 }
 
@@ -262,7 +263,7 @@ fn a_write_gives_the_defaults_of_the_server() {
         r#""defaults":[{"collection":"things","id":"9","record":{"price":"0.30"}}]}"#,
     );
     let result = Server::with_json(text).client().write(&insert(), &WriteOptions::new()).unwrap();
-    assert_eq!((result.inserted_ids.as_slice(), result.change), ([9].as_slice(), 3));
+    assert_eq!((result.inserted_ids.as_slice(), result.change), ([9].as_slice(), Some(3)));
     assert!(result.are_defaults_cut);
     assert_eq!(result.triggers.unwrap().as_str(), r#"[{"n":1.10}]"#);
     let price = result.defaults[0].record.get("price");
@@ -276,10 +277,12 @@ fn a_history_has_its_records() {
     let one = format!(
         r#"{{"types":{{"things":{{"n":"int"}}}},"more":0,"changes":[{{{entry},"before":{{"n":"1"}},"after":"purged"}}]}}"#
     );
-    let part = HistoryRequest { collection: "things".to_owned(), id: 5, ..Default::default() };
+    let part =
+        HistoryRequest { collection: Some("things".to_owned()), id: Some(5), ..Default::default() };
     let history = Server::with_json(one).client().history(&part).unwrap();
     let change = &history.changes[0];
-    assert_eq!((change.change, change.by.as_str(), change.undoes), (4, "ann", 0));
+    assert_eq!((change.change, change.undoes), (4, None));
+    assert_eq!((change.by.as_deref(), change.reason.as_deref()), (Some("ann"), Some("why")));
     assert_eq!(change.at.to_string(), "2026-01-02T03:04:05.000006Z");
     assert_eq!(change.before.record.as_ref().unwrap().get("n"), Some(&Value::Int(1)));
     assert!(change.after.is_purged);
@@ -287,9 +290,41 @@ fn a_history_has_its_records() {
     let all = format!(
         r#"{{{entry},"more":3,"states":[{{"collection":"things","id":"5","after":{{"id":"5"}}}}]}}"#
     );
-    let part = HistoryRequest { change: 4, ..Default::default() };
+    let part = HistoryRequest { change: Some(4), ..Default::default() };
     let history = Server::with_json(all).client().history(&part).unwrap();
     assert_eq!((history.changes.len(), history.records[0].id, history.more), (1, Some(5), 3));
+}
+
+#[test]
+fn a_member_that_the_server_leaves_out_is_none() {
+    let query = r#"{"columns":[],"types":[],"rows":[],"stats":{"rows":0,"truncated":false}}"#;
+    let stats = Server::with_json(query).client().query(&Query::new("things")).unwrap().stats;
+    assert_eq!((stats.plan, stats.scanned, stats.elapsed), (None, None, None));
+
+    let server = Server::with_json(r#"{"committed":true,"inserted_ids":[]}"#);
+    let db = server.client();
+    assert_eq!(db.write(&insert(), &WriteOptions::new()).unwrap().change, None);
+    let place = FilePlace::new("things", 1, "scan");
+    assert_eq!(db.upload_file(&place, &NewFile::new("a.txt", "")).unwrap(), None);
+
+    let entry = r#""change":4,"at":"2026-01-02T03:04:05Z","records":1"#;
+    let list = format!(r#"{{"changes":[{{{entry}}}],"more":0}}"#);
+    let history = Server::with_json(&*list).client().history(&HistoryRequest::default()).unwrap();
+    let change = &history.changes[0];
+    assert_eq!((&change.by, &change.reason, change.undoes), (&None, &None, None));
+
+    // A member that must be there, and one of another type, are errors and not 0.
+    for (from, to) in [
+        (r#","more":0"#, ""),
+        (r#","records":1"#, ""),
+        (r#""records":1"#, r#""records":1,"by":1"#),
+        (r#""records":1"#, r#""records":1,"undoes":"1""#),
+    ] {
+        let text = list.replacen(from, to, 1);
+        assert_ne!(text, list);
+        let result = Server::with_json(text).client().history(&HistoryRequest::default());
+        assert_eq!(result.unwrap_err().kind(), Kind::Protocol, "{from} {to}");
+    }
 }
 
 #[test]
@@ -298,17 +333,20 @@ fn wrong_input_is_not_sent() {
     let db = server.client();
     let place = FilePlace::new("things", 1, "scan");
     let mut wrong_type = NewFile::new("a.txt", "");
-    wrong_type.media_type = "text/plain\r\nX: y".to_owned();
+    wrong_type.media_type = Some("text/plain\r\nX: y".to_owned());
+    let mut no_type = NewFile::new("a.txt", "");
+    no_type.media_type = Some(String::new());
     let large = NewFile::new("a.txt", vec![0; (25 << 20) + 1]);
     for error in [
         db.query(&Query::new("things").param("a", f64::NAN)).unwrap_err(),
         db.write(&[Change::delete("things", 0)], &WriteOptions::new()).unwrap_err(),
         db.upload_file(&place, &wrong_type).unwrap_err(),
+        db.upload_file(&place, &no_type).unwrap_err(),
         db.upload_file(&place, &large).unwrap_err(),
         db.upload_file(&place, &NewFile::new("../a", "")).unwrap_err(),
         db.download_file(&FilePlace::new("things", 0, "scan")).unwrap_err(),
     ] {
-        assert_eq!((error.kind(), error.status()), (Kind::Request, None));
+        assert_eq!((error.kind(), error.op(), error.status()), (Kind::Request, None, None));
     }
     assert_eq!(server.connections(), 0);
 }

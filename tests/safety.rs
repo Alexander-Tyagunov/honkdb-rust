@@ -135,8 +135,10 @@ fn the_text_of_the_server_is_only_in_its_own_place() {
     let body = r#"{"error":{"code":"bad_query","message":"private text","hint":"private hint","start":2,"end":5,"position":1}}"#;
     let server = Server::start(move |request| Reply::new(request, 400, "application/json", body));
     let error = query(&server.client()).unwrap_err();
-    assert_eq!((error.code(), error.status(), error.op()), (Some("bad_query"), Some(400), "query"));
-    assert_eq!((error.server_message(), error.server_hint()), ("private text", "private hint"));
+    assert_eq!((error.code(), error.status()), (Some("bad_query"), Some(400)));
+    assert_eq!(error.op(), Some("query"));
+    assert_eq!(error.server_message(), Some("private text"));
+    assert_eq!(error.server_hint(), Some("private hint"));
     assert_eq!((error.span(), error.position()), (Some(2..5), Some(1)));
     assert_eq!(error.request_id(), Some(format!("{:032x}", 1).as_str()));
     check_text(&error);
@@ -234,7 +236,7 @@ fn an_answer_without_the_right_check_is_not_used() {
             for error in [read, write] {
                 assert_eq!(error.code(), Some("request_check_failed"));
                 assert_eq!((error.status(), error.request_id()), (None, None));
-                assert_eq!(error.server_message(), "");
+                assert_eq!((error.server_message(), error.server_hint()), (None, None));
                 let text = error.to_string();
                 assert!(text.contains(CHECK) && text.contains("LobsterDB 0.1.0"), "{text}");
                 check_text(&error);
@@ -582,7 +584,7 @@ fn no_summary_shows_data() {
     let change = Change::insert("private", record.clone());
     let options = WriteOptions::new().reason("private");
     let place = FilePlace::new("private", 1, "private");
-    let part = HistoryRequest { collection: "private".to_owned(), ..Default::default() };
+    let part = HistoryRequest { collection: Some("private".to_owned()), ..Default::default() };
     let file = NewFile::new("private", "private");
     let text = format!(
         "{db:?}{:?}{ask:?}{result:?}{record:?}{change:?}{options:?}{place:?}{part:?}{file:?}{:?}",

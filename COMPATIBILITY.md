@@ -22,7 +22,7 @@ The tests are written for this version of LobsterDB:
 | SHA-256 of the program for the tests | `48b01141a5dfc5f192bc94d3e83e5b9fb0977408311e7bf2be663444f2faa1b6` |
 | Shared cases of the API | 1.1, from the same commit |
 
-`conformance/` has an unchanged copy of these cases and of `openapi.yaml`. `tests/conformance.rs` runs 98 of the 219
+`conformance/` has an unchanged copy of these cases and of `openapi.yaml`. `tests/conformance.rs` runs 99 of the 219
 cases. It lists each of the others with the reason, in most cases because the client has no call for the route.
 
 ## Rust
@@ -50,5 +50,38 @@ The calls and the rules are the same. These parts differ:
 | A date that does not exist | an error when it is sent | cannot be made |
 | A timestamp in an answer with more than microseconds | keeps nanoseconds | an error |
 | A damaged certificate beside a good one in the PEM text | is ignored | an error |
+
+### Values that are not set
+
+Go uses 0 or an empty text for "not set". Rust uses `None`, or a function that you do not call. This is a difference
+in form.
+
+In a request, Rust sends 0 and an empty text, and the server decides what they mean. For example, it refuses a history
+with the limit 0. Go does not send them:
+
+| Go | Rust | Not set |
+| --- | --- | --- |
+| `Query.MaxRows` | `Query::max_rows` | the limit of the server |
+| `Query.Zone` | `Query::zone` | the time zone of the database |
+| `WriteOptions.Reason` | `WriteOptions::reason` | no reason |
+| `HistoryRequest.Collection`, `ID` | `HistoryRequest::collection`, `id` | not only one record |
+| `HistoryRequest.Change` | `HistoryRequest::change` | not only one change |
+| `HistoryRequest.Before` | `HistoryRequest::before` | from the newest change |
+| `HistoryRequest.Limit` | `HistoryRequest::limit` | the limit of the server |
+| `NewFile.Type` | `NewFile::media_type` | the server takes the type from the name |
+
+`upload_file` sends the media type as a header, so there the client itself refuses an empty one.
+
+In an answer, Rust gives `None` for a part that the server left out. Go gives 0 or an empty text:
+
+| Go | Rust |
+| --- | --- |
+| `WriteResult.Change`, the number from `UploadFile` | `WriteResult::change`, the number from `upload_file` |
+| `Stats.Plan`, `Scanned`, `Elapsed` | `Stats::plan`, `scanned`, `elapsed` |
+| `HistoryEntry.By`, `Reason`, `Undoes` | `HistoryEntry::by`, `reason`, `undoes` |
+| `RequestID` of each result | `request_id` of each result |
+| each part of an error, such as `Op`, `Status` and `Code` | the same part, such as `Error::op`, `status` and `code` |
+
+When a number is missing that the server must send, such as `more`, Go gives 0, and Rust gives an error.
 
 Neither client has calls for `/v1/info`, the schema, load, export, metrics, pages and MCP.

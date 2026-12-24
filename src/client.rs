@@ -110,16 +110,16 @@ impl Client {
         })
     }
 
-    /// Saves a file in a record that exists. It returns the number of the change in the history, as
-    /// [`WriteResult::change`].
-    pub fn upload_file(&self, place: &FilePlace, file: &NewFile) -> Result<i64, Error> {
+    /// Saves a file in a record that exists. It returns the number of the change in the history. As in
+    /// [`WriteResult::change`], `None` does not mean that the file is not saved.
+    pub fn upload_file(&self, place: &FilePlace, file: &NewFile) -> Result<Option<i64>, Error> {
         let path = place.path()?;
         file.check_name()?;
         if file.content.len() > MAX_FILE {
             return Err(Error::refuse("a file can have at most 25 MiB"));
         }
         // The server takes the type from the name when it gets this one.
-        let sends = if file.media_type.is_empty() { BYTES } else { &file.media_type };
+        let sends = file.media_type.as_deref().unwrap_or(BYTES);
         if files::media_type(sends).is_none() {
             return Err(Error::refuse("the media type is not valid"));
         }
@@ -195,7 +195,7 @@ impl Client {
         &self,
         call: &Call<'_>,
         answer: Answer<'_>,
-        read: impl FnOnce(&[u8], String) -> Option<T>,
+        read: impl FnOnce(&[u8], Option<String>) -> Option<T>,
     ) -> Result<T, Error> {
         let Answer { body, request_id, lease, .. } = answer;
         let result = panic::catch_unwind(AssertUnwindSafe(|| read(&body, request_id)));
@@ -260,7 +260,7 @@ mod tests {
 
     #[test]
     fn a_refusal_or_a_panic_of_the_reader_closes_the_connection() {
-        let readers: [fn(&[u8], String) -> Option<()>; 2] =
+        let readers: [fn(&[u8], Option<String>) -> Option<()>; 2] =
             [|_, _| None, |_, _| panic!("a defect in the reader")];
         for reader in readers {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();

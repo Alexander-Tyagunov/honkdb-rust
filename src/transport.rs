@@ -57,7 +57,7 @@ pub(crate) struct Call<'a> {
 pub(crate) struct Answer<'a> {
     pub head: Head,
     pub body: Vec<u8>,
-    pub request_id: String,
+    pub request_id: Option<String>,
     /// Give it back after the body was accepted. Its drop closes the connection.
     pub lease: Lease<'a>,
 }
@@ -290,13 +290,13 @@ fn receive(
     call: &Call<'_>,
     conn: &mut Conn,
     check: &str,
-) -> Result<(Head, Vec<u8>, String), Problem> {
+) -> Result<(Head, Vec<u8>, Option<String>), Problem> {
     let head = conn.read_head()?;
     if head.only(CHECK) != Some(check) {
         return Err(Problem::WrongCheck);
     }
     let request_id = read_request_id(&head);
-    if !request_id.is_empty() && request_id == conn.last_id {
+    if request_id.is_some() && request_id == conn.last_id {
         return Err(Problem::Late);
     }
     conn.last_id.clone_from(&request_id);
@@ -322,10 +322,10 @@ fn receive(
 }
 
 /// Returns nothing for a text of another form, because it can come into a log.
-fn read_request_id(head: &Head) -> String {
+fn read_request_id(head: &Head) -> Option<String> {
     let is_id =
         |id: &&str| id.len() == 32 && id.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'));
-    head.only("lobster-request-id").filter(is_id).unwrap_or_default().to_owned()
+    head.only("lobster-request-id").filter(is_id).map(str::to_owned)
 }
 
 /// Makes the error for a status from 400 on.

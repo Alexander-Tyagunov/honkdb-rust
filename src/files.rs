@@ -45,8 +45,8 @@ impl fmt::Debug for FilePlace {
 pub struct NewFile {
     /// The name without a path.
     pub name: String,
-    /// The media type. Empty means that the server takes it from the name.
-    pub media_type: String,
+    /// The media type. With `None`, the server takes it from the name.
+    pub media_type: Option<String>,
     /// The bytes of the file.
     pub content: Vec<u8>,
 }
@@ -54,7 +54,7 @@ pub struct NewFile {
 impl NewFile {
     /// Makes a file whose media type the server takes from the name.
     pub fn new(name: impl Into<String>, content: impl Into<Vec<u8>>) -> Self {
-        NewFile { name: name.into(), media_type: String::new(), content: content.into() }
+        NewFile { name: name.into(), media_type: None, content: content.into() }
     }
 
     /// Writes the file as a value of a record.
@@ -62,8 +62,8 @@ impl NewFile {
         self.check_name()?;
         let mut object = ObjectWriter::start(out);
         json::write_text(object.name("name"), &self.name);
-        if !self.media_type.is_empty() {
-            json::write_text(object.name("type"), &self.media_type);
+        if let Some(kind) = &self.media_type {
+            json::write_text(object.name("type"), kind);
         }
         write_base64(object.name("content"), &self.content);
         object.end();
@@ -96,8 +96,8 @@ pub struct File {
     pub name: String,
     /// The bytes of the file.
     pub content: Vec<u8>,
-    /// Finds the call in the log of the server. It can be empty.
-    pub request_id: String,
+    /// Finds the call in the log of the server.
+    pub request_id: Option<String>,
 }
 
 /// Hides the name and the content.

@@ -70,14 +70,24 @@ impl<'a> Object<'a> {
             .filter(|raw| *raw != "null")
     }
 
-    /// Returns an empty text for a missing one.
-    pub fn text(&self, name: &str) -> Option<String> {
-        self.get(name).map_or(Some(String::new()), |raw| read_text(raw).map(Cow::into_owned))
+    /// Reads a member that the server can leave out, with one of the functions below. A missing member gives
+    /// `Some(None)`, and one of another type gives nothing.
+    pub fn optional<T>(
+        &self,
+        name: &str,
+        read: impl FnOnce(&Self, &str) -> Option<T>,
+    ) -> Option<Option<T>> {
+        if self.get(name).is_none() { Some(None) } else { read(self, name).map(Some) }
     }
 
-    /// Returns 0 for a missing number, and nothing for one that is negative or not an integer.
+    /// Returns nothing for a member that is missing or has another type.
+    pub fn text(&self, name: &str) -> Option<String> {
+        read_text(self.get(name)?).map(Cow::into_owned)
+    }
+
+    /// Returns nothing for a member that is missing, negative or not an integer.
     pub fn count(&self, name: &str) -> Option<i64> {
-        self.get(name).map_or(Some(0), |raw| raw.parse().ok().filter(|number| *number >= 0))
+        self.get(name)?.parse().ok().filter(|number| *number >= 0)
     }
 
     /// Returns nothing for a member that is missing or has another type.

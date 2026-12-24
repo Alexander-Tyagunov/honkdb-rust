@@ -66,15 +66,15 @@ struct Parts {
     op: &'static str,
     status: Option<u16>,
     code: String,
-    request_id: String,
+    request_id: Option<String>,
     reason: Cow<'static, str>,
     server: ServerText,
 }
 
 #[derive(Clone, Default)]
 struct ServerText {
-    message: String,
-    hint: String,
+    message: Option<String>,
+    hint: Option<String>,
     span: Option<Range<usize>>,
     position: Option<usize>,
 }
@@ -86,7 +86,7 @@ impl Error {
             op,
             status: None,
             code: String::new(),
-            request_id: String::new(),
+            request_id: None,
             reason: reason.into(),
             server: ServerText::default(),
         }))
@@ -122,7 +122,7 @@ impl Error {
         error
     }
 
-    pub(crate) fn with_status(mut self, status: u16, request_id: String) -> Self {
+    pub(crate) fn with_status(mut self, status: u16, request_id: Option<String>) -> Self {
         self.0.status = Some(status);
         self.0.request_id = request_id;
         self
@@ -157,9 +157,9 @@ impl Error {
         self.0.kind
     }
 
-    /// The call, such as `"query"`. It is empty when the client refused the input.
-    pub fn op(&self) -> &'static str {
-        self.0.op
+    /// The call, such as `"query"`. It is `None` when the client refused the input.
+    pub fn op(&self) -> Option<&'static str> {
+        Some(self.0.op).filter(|op| !op.is_empty())
     }
 
     /// The HTTP status, when an answer came.
@@ -179,18 +179,18 @@ impl Error {
 
     /// Finds the request in the log of the server.
     pub fn request_id(&self) -> Option<&str> {
-        Some(self.0.request_id.as_str()).filter(|id| !id.is_empty())
+        self.0.request_id.as_deref()
     }
 
-    /// The text of the server, or an empty text. It can have names of collections, fields and choices, and
+    /// The text of the server, when it gave one. It can have names of collections, fields and choices, and
     /// names from the request. Do not log it or show it to other persons.
-    pub fn server_message(&self) -> &str {
-        &self.0.server.message
+    pub fn server_message(&self) -> Option<&str> {
+        self.0.server.message.as_deref()
     }
 
-    /// How to correct the input, or an empty text. It can have data, as [`Error::server_message`].
-    pub fn server_hint(&self) -> &str {
-        &self.0.server.hint
+    /// How to correct the input, when the server tells it. It can have data, as [`Error::server_message`].
+    pub fn server_hint(&self) -> Option<&str> {
+        self.0.server.hint.as_deref()
     }
 
     /// The bytes of the text of the query that are wrong. The numbers come from the server: use
@@ -216,8 +216,7 @@ fn read_details(body: &[u8]) -> Option<(String, ServerText)> {
     };
     is_code(&code).then(|| {
         let position = number("position").filter(|position| *position > 0);
-        let message = error.text("message").unwrap_or_default();
-        let hint = error.text("hint").unwrap_or_default();
+        let (message, hint) = (error.text("message"), error.text("hint"));
         (code, ServerText { message, hint, span, position })
     })
 }

@@ -97,7 +97,7 @@ impl Connector {
                 Stream::Tls(Box::new(StreamOwned::new(session, timed)))
             }
         };
-        Ok(Conn { reader: Reader::new(stream), last_id: String::new(), since: Instant::now() })
+        Ok(Conn { reader: Reader::new(stream), last_id: None, since: Instant::now() })
     }
 
     fn end_of_step(&self, end: Instant) -> Instant {
@@ -220,7 +220,7 @@ impl Read for Stream {
 pub(crate) struct Conn {
     reader: Reader<Stream>,
     /// The request ID of the last answer.
-    pub last_id: String,
+    pub last_id: Option<String>,
     since: Instant,
 }
 

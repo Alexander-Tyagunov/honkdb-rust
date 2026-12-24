@@ -82,7 +82,8 @@ fn all_calls_work() {
 
     let content = b"lobster\0".repeat(1 << 17);
     let place = FilePlace::new("products", 1, "manual");
-    assert!(db.upload_file(&place, &NewFile::new("a & b é.txt", content.clone())).unwrap() > 0);
+    let upload = NewFile::new("a & b é.txt", content.clone());
+    assert!(db.upload_file(&place, &upload).unwrap().is_some());
     let file = db.download_file(&place).unwrap();
     assert!(file.name == "a & b é.txt" && file.content == content);
     let result = db.query(&Query::new("products | select manual")).unwrap();
@@ -91,12 +92,17 @@ fn all_calls_work() {
 
     let history = db.history(&HistoryRequest::default()).unwrap();
     assert_eq!(
-        (history.changes[1].reason.as_str(), history.changes[1].by.as_str()),
-        ("test", "admin")
+        (history.changes[1].reason.as_deref(), history.changes[1].by.as_deref()),
+        (Some("test"), Some("admin"))
     );
+    assert!(saved.change.is_some());
     let part = HistoryRequest { change: saved.change, ..Default::default() };
     assert_eq!(db.history(&part).unwrap().records[0].collection, "products");
-    let part = HistoryRequest { collection: "products".to_owned(), id: 1, ..Default::default() };
+    let part = HistoryRequest {
+        collection: Some("products".to_owned()),
+        id: Some(1),
+        ..Default::default()
+    };
     let history = db.history(&part).unwrap();
     assert_eq!(history.changes.len(), 2);
     let first = history.changes[1].after.record.as_ref().unwrap();
@@ -113,7 +119,7 @@ fn all_calls_work() {
     let error =
         db.query(&Query::new(format!("products | where name = \"{MARK}\" | nothing"))).unwrap_err();
     assert_eq!(error.kind(), Kind::Request);
-    assert!(error.span().is_some() && !error.server_message().is_empty());
+    assert!(error.span().is_some() && error.server_message().is_some());
     assert!(!format!("{error:?}").contains(MARK));
     let delete = [Change::delete("products", 2)];
     assert_eq!(server.client("read").write(&delete, &none).unwrap_err().kind(), Kind::Auth);

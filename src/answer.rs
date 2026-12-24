@@ -33,8 +33,8 @@ pub struct QueryResult {
     pub rows: Vec<Vec<Value>>,
     /// How the server ran the query.
     pub stats: Stats,
-    /// Finds the call in the log of the server. It can be empty.
-    pub request_id: String,
+    /// Finds the call in the log of the server.
+    pub request_id: Option<String>,
 }
 
 impl QueryResult {
@@ -58,21 +58,21 @@ impl fmt::Debug for QueryResult {
     }
 }
 
-/// Tells how the server ran a query. `plan`, `scanned` and `elapsed` are empty for a token with a role of the
-/// database, because they depend on records that the role hides.
+/// Tells how the server ran a query. `plan`, `scanned` and `elapsed` are `None` for a token with a role of
+/// the database, because they depend on records that the role hides.
 #[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Stats {
     /// How the server found the records.
-    pub plan: String,
+    pub plan: Option<String>,
     /// The number of rows in the result.
     pub rows: usize,
     /// The number of records that the server read.
-    pub scanned: i64,
+    pub scanned: Option<i64>,
     /// Is true when the limit of rows removed rows from the result.
     pub truncated: bool,
     /// The time that the server needed.
-    pub elapsed: Duration,
+    pub elapsed: Option<Duration>,
 }
 
 /// Hides the plan, which can have names from the query.
@@ -88,23 +88,23 @@ impl fmt::Debug for Stats {
 pub struct WriteResult {
     /// The ids of the new records, in the order of the changes.
     pub inserted_ids: Vec<i64>,
-    /// The number in the history. It is 0 when the database keeps none, when nothing changed, and for a token
-    /// with a role of the database.
-    pub change: i64,
+    /// The number in the history. It is `None` when the database keeps none, when nothing changed, and for a
+    /// token with a role of the database.
+    pub change: Option<i64>,
     /// The values that the server added to new records.
     pub defaults: Vec<Defaults>,
     /// Is true when some defaults are missing here, because there are too many.
     pub are_defaults_cut: bool,
     /// The triggers that ran, as JSON.
     pub triggers: Option<Json>,
-    /// Finds the call in the log of the server. It can be empty.
-    pub request_id: String,
+    /// Finds the call in the log of the server.
+    pub request_id: Option<String>,
 }
 
 /// Hides the values.
 impl fmt::Debug for WriteResult {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "WriteResult(change {}, {} new records)", self.change, self.inserted_ids.len())
+        write!(f, "WriteResult({} new records)", self.inserted_ids.len())
     }
 }
 
@@ -137,8 +137,8 @@ pub struct DryRunResult {
     pub more: i64,
     /// The triggers that ran, as JSON.
     pub triggers: Option<Json>,
-    /// Finds the call in the log of the server. It can be empty.
-    pub request_id: String,
+    /// Finds the call in the log of the server.
+    pub request_id: Option<String>,
 }
 
 /// Hides the values.
@@ -189,18 +189,20 @@ impl fmt::Debug for RecordChange {
 }
 
 /// Selects a part of the history. The default gives the last changes.
+///
+/// `None` means "not set". The client sends each other value, also 0, and the server refuses a wrong one.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct HistoryRequest {
     /// Selects the changes of one record, together with `id`.
-    pub collection: String,
-    /// The id of the record, or 0.
-    pub id: i64,
-    /// Selects the records of one change, or 0.
-    pub change: i64,
-    /// Selects changes before this number, or 0.
-    pub before: i64,
-    /// The most entries. 0 means the default of the server.
-    pub limit: u32,
+    pub collection: Option<String>,
+    /// The id of the record.
+    pub id: Option<i64>,
+    /// Selects the records of one change.
+    pub change: Option<i64>,
+    /// Selects changes before this number.
+    pub before: Option<i64>,
+    /// The most entries. With `None`, the server uses its own limit.
+    pub limit: Option<u32>,
 }
 
 /// Hides the values.
@@ -220,8 +222,8 @@ pub struct History {
     pub records: Vec<RecordChange>,
     /// The number of entries that are not in the answer.
     pub more: i64,
-    /// Finds the call in the log of the server. It can be empty.
-    pub request_id: String,
+    /// Finds the call in the log of the server.
+    pub request_id: Option<String>,
 }
 
 /// Hides the values.
@@ -239,12 +241,12 @@ pub struct HistoryEntry {
     pub change: i64,
     /// When the change was made.
     pub at: Timestamp,
-    /// Who made it.
-    pub by: String,
-    /// Why it was made. It can be empty.
-    pub reason: String,
-    /// The number of the change that this one took back, or 0.
-    pub undoes: i64,
+    /// Who made it, when the history has it.
+    pub by: Option<String>,
+    /// Why it was made, when somebody gave a reason.
+    pub reason: Option<String>,
+    /// The number of the change that this one took back.
+    pub undoes: Option<i64>,
     /// The number of records that changed.
     pub records: i64,
     /// Is true when the change is one of the structure.
@@ -270,8 +272,8 @@ pub struct Backup {
     pub file: String,
     /// The number of records in the copy.
     pub records: i64,
-    /// Finds the call in the log of the server. It can be empty.
-    pub request_id: String,
+    /// Finds the call in the log of the server.
+    pub request_id: Option<String>,
 }
 
 /// Hides the name of the file.
@@ -281,18 +283,21 @@ impl fmt::Debug for Backup {
     }
 }
 
-pub(crate) fn read_query(body: &[u8], request_id: String) -> Option<QueryResult> {
+pub(crate) fn read_query(body: &[u8], request_id: Option<String>) -> Option<QueryResult> {
     let answer = json::read_answer(body, &["rows"])?;
     let text = |raw| json::read_text(raw).map(Into::into);
     let columns: Vec<String> = json::list(answer.get("columns"), MAX_COLUMNS, text)?;
     let types: Vec<String> = json::list(answer.get("types"), MAX_COLUMNS, text)?;
     let read = json::read_object(answer.get("stats")?, &[])?;
+    let time = |read: &Object<'_>, name: &str| {
+        read.count(name)?.try_into().ok().map(Duration::from_micros)
+    };
     let stats = Stats {
-        plan: read.text("plan")?,
+        plan: read.optional("plan", Object::text)?,
         rows: read.count("rows")?.try_into().ok()?,
-        scanned: read.count("scanned")?,
+        scanned: read.optional("scanned", Object::count)?,
         truncated: read.flag("truncated")?,
-        elapsed: Duration::from_micros(read.count("elapsed_us")?.try_into().ok()?),
+        elapsed: read.optional("elapsed_us", time)?,
     };
     let is_small = stats.rows <= MAX_ROWS && stats.rows.checked_mul(columns.len())? <= MAX_VALUES;
     if columns.len() != types.len() || !is_small {
@@ -312,7 +317,11 @@ fn read_row(raw: &str, types: &[Type]) -> Option<Vec<Value>> {
 }
 
 /// Reads the answer to a write with this number of changes.
-pub(crate) fn read_write(body: &[u8], request_id: String, changes: usize) -> Option<WriteResult> {
+pub(crate) fn read_write(
+    body: &[u8],
+    request_id: Option<String>,
+    changes: usize,
+) -> Option<WriteResult> {
     let answer = json::read_answer(body, &["defaults"])?;
     if !answer.flag("committed")? {
         return None;
@@ -328,7 +337,7 @@ pub(crate) fn read_write(body: &[u8], request_id: String, changes: usize) -> Opt
     };
     Some(WriteResult {
         inserted_ids: json::list(answer.get("inserted_ids"), changes, read_id)?,
-        change: answer.count("change")?,
+        change: answer.optional("change", Object::count)?,
         defaults,
         are_defaults_cut: !is_complete,
         triggers: answer.get("triggers").map(Json::from_answer),
@@ -345,7 +354,7 @@ pub(crate) fn is_dry_run(body: &[u8]) -> bool {
     })
 }
 
-pub(crate) fn read_dry_run(body: &[u8], request_id: String) -> Option<DryRunResult> {
+pub(crate) fn read_dry_run(body: &[u8], request_id: Option<String>) -> Option<DryRunResult> {
     let answer = json::read_answer(body, &["records"])?;
     let mut records = RecordReader::new(&answer)?;
     Some(DryRunResult {
@@ -358,14 +367,15 @@ pub(crate) fn read_dry_run(body: &[u8], request_id: String) -> Option<DryRunResu
 
 pub(crate) fn read_history(
     body: &[u8],
-    request_id: String,
+    request_id: Option<String>,
     part: &HistoryRequest,
 ) -> Option<History> {
     let answer = json::read_answer(body, &["after", "before", "changes", "states"])?;
     let mut records = RecordReader::new(&answer)?;
     let more = answer.count("more")?;
-    if part.change == 0 {
-        let entry = |raw| records.entry(&part.collection, &json::read_object(raw, STATES)?);
+    if part.change.is_none() {
+        let collection = part.collection.as_deref().unwrap_or_default();
+        let entry = |raw| records.entry(collection, &json::read_object(raw, STATES)?);
         let changes = json::list(answer.get("changes"), MAX_ENTRIES, entry)?;
         return Some(History { changes, records: Vec::new(), more, request_id });
     }
@@ -376,13 +386,13 @@ pub(crate) fn read_history(
     Some(History { changes, records: states, more, request_id })
 }
 
-/// Returns the number of the change.
-pub(crate) fn read_upload(body: &[u8]) -> Option<i64> {
+/// Returns the number of the change, if the answer has one.
+pub(crate) fn read_upload(body: &[u8]) -> Option<Option<i64>> {
     let answer = json::read_answer(body, &[])?;
-    if answer.flag("committed")? { answer.count("change") } else { None }
+    if answer.flag("committed")? { answer.optional("change", Object::count) } else { None }
 }
 
-pub(crate) fn read_backup(body: &[u8], request_id: String) -> Option<Backup> {
+pub(crate) fn read_backup(body: &[u8], request_id: Option<String>) -> Option<Backup> {
     let answer = json::read_answer(body, &[])?;
     let (file, records) = (answer.text("file")?, answer.count("records")?);
     (!file.is_empty()).then_some(Backup { file, records, request_id })
@@ -549,9 +559,9 @@ impl RecordReader {
         Some(HistoryEntry {
             change: read.count("change").filter(|change| *change > 0)?,
             at: json::read_text(read.get("at")?)?.parse().ok()?,
-            by: read.text("by")?,
-            reason: read.text("reason")?,
-            undoes: read.count("undoes")?,
+            by: read.optional("by", Object::text)?,
+            reason: read.optional("reason", Object::text)?,
+            undoes: read.optional("undoes", Object::count)?,
             records: read.count("records")?,
             is_schema: match read.get("schema") {
                 Some(raw) => raw.parse().ok()?,

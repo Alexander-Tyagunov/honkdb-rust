@@ -198,11 +198,6 @@ const SKIPPED: &[(&str, &str, &[&str])] = &[
         &["a file name in the address", "a repeated part of the address"],
     ),
     (
-        "requests",
-        "a limit of 0 means the default of the server, so the client does not send it",
-        &["a history without lines"],
-    ),
-    (
         "schema",
         NO_CALL,
         &[
@@ -424,19 +419,22 @@ fn send(db: &Client, case: &Json) -> Result<Json, Error> {
         ("POST", "/v1/history") => {
             only(&["collection", "id", "limit"]);
             let part = HistoryRequest {
-                collection: body["collection"].as_str().unwrap_or_default().to_owned(),
-                id: body["id"].as_str().map_or(0, |id| id.parse().unwrap()),
-                limit: body["limit"].as_u64().unwrap_or(0).try_into().unwrap(),
+                collection: body["collection"].as_str().map(str::to_owned),
+                id: body["id"].as_str().map(|id| id.parse().unwrap()),
+                limit: body["limit"].as_u64().map(|limit| limit.try_into().unwrap()),
                 ..HistoryRequest::default()
             };
             let history = db.history(&part)?;
             let changes = history.changes.iter().map(|entry| {
-                json!({
+                let mut shown = json!({
                     "change": entry.change,
-                    "by": entry.by,
                     "before": shown_state(&entry.before),
                     "after": shown_state(&entry.after),
-                })
+                });
+                if let Some(by) = &entry.by {
+                    shown["by"] = by.as_str().into();
+                }
+                shown
             });
             Ok(json!({ "changes": changes.collect::<Json>(), "more": history.more }))
         }
@@ -449,7 +447,7 @@ fn send(db: &Client, case: &Json) -> Result<Json, Error> {
                 list(&case["parts"]).iter().map(|p| p.as_str().unwrap()).collect();
             let mut file =
                 NewFile::new(decode(header(case, "Lobster-File-Name").unwrap()), content);
-            file.media_type = header(case, "Content-Type").unwrap_or_default().to_owned();
+            file.media_type = header(case, "Content-Type").map(str::to_owned);
             db.upload_file(&place(), &file).map(shown_change)
         }
         ("POST", "/v1/backup") => db.backup().map(|backup| json!({ "records": backup.records })),
@@ -457,10 +455,9 @@ fn send(db: &Client, case: &Json) -> Result<Json, Error> {
     }
 }
 
-/// The number is 0 when the answer does not have it.
-fn shown_change(change: i64) -> Json {
+fn shown_change(change: Option<i64>) -> Json {
     let mut shown = json!({ "committed": true });
-    if change != 0 {
+    if let Some(change) = change {
         shown["change"] = change.into();
     }
     shown
@@ -492,12 +489,14 @@ fn shown_result(result: &QueryResult) -> Json {
     let rows = result.rows.iter().map(|row| row.iter().map(shown_value).collect::<Json>());
     let stats = &result.stats;
     let mut shown = json!({ "rows": stats.rows, "truncated": stats.truncated });
-    let elapsed = u64::try_from(stats.elapsed.as_micros()).unwrap();
-    // These are empty when the answer does not have them. The time of a fast query can also be 0.
-    if !stats.plan.is_empty() || stats.scanned != 0 || elapsed != 0 {
-        shown["plan"] = stats.plan.as_str().into();
-        shown["scanned"] = stats.scanned.into();
-        shown["elapsed_us"] = elapsed.into();
+    if let Some(plan) = &stats.plan {
+        shown["plan"] = plan.as_str().into();
+    }
+    if let Some(scanned) = stats.scanned {
+        shown["scanned"] = scanned.into();
+    }
+    if let Some(elapsed) = stats.elapsed {
+        shown["elapsed_us"] = u64::try_from(elapsed.as_micros()).unwrap().into();
     }
     json!({
         "columns": result.columns,
@@ -523,8 +522,8 @@ fn see(case: &Json, result: Result<Json, Error>) -> Seen {
     assert!(clear.contains(&error.kind()), "{}: {error}", name(case));
     let status = error.status().unwrap_or_else(|| panic!("{}: {error}", name(case)));
     let mut shown = json!({ "code": error.code(), "message": error.server_message() });
-    if !error.server_hint().is_empty() {
-        shown["hint"] = error.server_hint().into();
+    if let Some(hint) = error.server_hint() {
+        shown["hint"] = hint.into();
     }
     if let Some(span) = error.span() {
         shown["start"] = span.start.into();
