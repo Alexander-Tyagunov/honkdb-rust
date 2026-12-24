@@ -30,7 +30,17 @@
   {"name": "a file name in the address", "method": "PUT", "path": "/v1/file?collection=orders&id=1&field=scan&name=a.txt", "token": "write", "headers": [["Lobster-File-Name", "a.txt"]], "parts": ["x"], "answer": {"status": 400, "code": "invalid_request"}},
   {"name": "a repeated part of the address", "method": "GET", "path": "/v1/file?collection=orders&id=1&id=2&field=scan", "token": "read", "answer": {"status": 400, "code": "invalid_request"}},
   {"name": "the file of a missing record", "method": "GET", "path": "/v1/file?collection=orders&id=9&field=scan", "token": "read", "answer": {"status": 404, "code": "record_not_found"}},
-  {"name": "a history without lines", "path": "/v1/history", "token": "write", "json": {"limit": 0}, "answer": {"status": 400, "code": "invalid_input"}},
+  {"name": "change the id 0", "path": "/v1/write", "token": "write", "json": {"changes": [{"op": "update", "collection": "orders", "id": "0", "record": {"total": "1"}}]}, "answer": {"status": 404, "code": "record_not_found"}},
+  {"name": "change the id 0 as a number", "path": "/v1/write", "token": "write", "json": {"changes": [{"op": "update", "collection": "orders", "id": 0, "record": {"total": "1"}}]}, "answer": {"status": 404, "code": "record_not_found"}},
+  {"name": "delete the id 0", "path": "/v1/write", "token": "write", "json": {"changes": [{"op": "delete", "collection": "orders", "id": "0"}]}, "answer": {"status": 404, "code": "record_not_found"}},
+  {"name": "purge the id 0", "path": "/v1/write", "token": "admin", "json": {"changes": [{"op": "purge", "collection": "orders", "id": "0"}]}, "answer": {"status": 404, "code": "record_not_found"}},
+  {"name": "the file of the id 0", "method": "GET", "path": "/v1/file?collection=orders&id=0&field=scan", "token": "read", "answer": {"status": 404, "code": "record_not_found"}},
+  {"name": "store a file in the id 0", "method": "PUT", "path": "/v1/file?collection=orders&id=0&field=scan", "token": "write", "headers": [["Lobster-File-Name", "a.txt"]], "parts": ["x"], "answer": {"status": 404, "code": "record_not_found"}},
+  {"name": "the history of the id 0", "path": "/v1/history", "token": "write", "json": {"collection": "orders", "id": "0"}, "answer": {"status": 200, "has": {"changes": [], "more": 0}}},
+  {"name": "look for a link to the id 0", "path": "/v1/query", "token": "read", "json": {"query": "orders | where product = $id | select id", "params": {"id": {"type": "link products", "value": "0"}}}, "answer": {"status": 200, "has": {"rows": []}}},
+  {"name": "a new record with the id 0", "path": "/v1/write", "token": "write", "json": {"changes": [{"op": "insert", "collection": "products", "record": {"id": "0", "name": "Cup"}}]}, "answer": {"status": 400, "code": "invalid_input"}},
+  {"name": "a link to the id 0", "path": "/v1/write", "token": "write", "json": {"changes": [{"op": "insert", "collection": "orders", "record": {"product": "0"}}]}, "answer": {"status": 400, "code": "invalid_value"}},
+  {"name": "a history without lines","path": "/v1/history", "token": "write", "json": {"limit": 0}, "answer": {"status": 400, "code": "invalid_input"}},
   {"name": "more than the most lines of the history", "path": "/v1/history", "token": "write", "json": {"limit": 1001}, "answer": {"status": 200, "has": {"more": 0}}},
   {"name": "the limits for a client", "method": "GET", "path": "/v1/info", "token": "read", "answer": {"status": 200, "has": {"limits": {"request_bytes": 4194304, "mcp_request_bytes": 1048576, "response_bytes": 16777216, "file_bytes": 26214400, "load_bytes": "$count"}}}}
 ]}

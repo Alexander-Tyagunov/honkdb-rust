@@ -1,5 +1,5 @@
 {"cases": [
-  {"name": "the address of the server", "method": "GET", "path": "/v1/info", "token": "read", "answer": {"status": 200, "has": {"name": "lobsterdb", "api": "1", "idempotency": null, "token": {"name": "read", "role": "read", "database_role": null}}}},
+  {"name": "the address of the server", "method": "GET", "path": "/v1/info", "token": "read", "answer": {"status": 200, "has": {"name": "lobsterdb", "api": "1", "idempotency": {"seconds": 3600}, "token": {"name": "read", "role": "read", "database_role": null}}}},
   {"name": "another port of the address", "method": "GET", "path": "/v1/info", "token": "read", "headers": [["Host", "127.0.0.1:1"]], "answer": {"status": 200}},
   {"name": "the address of IPv6", "method": "GET", "path": "/v1/info", "token": "read", "headers": [["Host", "[::1]:$PORT"]], "answer": {"status": 200}},
   {"name": "localhost with the port", "method": "GET", "path": "/v1/info", "token": "read", "headers": [["Host", "localhost:$PORT"]], "answer": {"status": 200}},

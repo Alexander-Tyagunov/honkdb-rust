@@ -184,6 +184,7 @@ paths:
         "200":
           description: The changes are on the disk, or the result of a dry run
           headers:
+            Lobster-Replayed: { $ref: "#/components/headers/Replayed" }
             Lobster-Request-Id: { $ref: "#/components/headers/RequestId" }
             Lobster-Api-Version: { $ref: "#/components/headers/ApiVersion" }
             Lobster-Request-Check: { $ref: "#/components/headers/RequestCheck" }
@@ -210,14 +211,16 @@ paths:
         content:
           application/x-ndjson:
             schema:
-              description: The first line is a LoadHead, and each other line is a RecordChange.
+              description: The first line is a LoadHead, and each other line is a RecordChange or a LabeledInsert.
               oneOf:
                 - $ref: "#/components/schemas/LoadHead"
                 - $ref: "#/components/schemas/RecordChange"
+                - $ref: "#/components/schemas/LabeledInsert"
       responses:
         "200":
           description: The records are on the disk, or the dry run found no problem
           headers:
+            Lobster-Replayed: { $ref: "#/components/headers/Replayed" }
             Lobster-Request-Id: { $ref: "#/components/headers/RequestId" }
             Lobster-Api-Version: { $ref: "#/components/headers/ApiVersion" }
             Lobster-Request-Check: { $ref: "#/components/headers/RequestCheck" }
@@ -387,6 +390,10 @@ components:
       required: true
       description: Seconds
       schema: { type: integer, minimum: 1 }
+    Replayed:
+      required: false
+      description: Only when this is the stored answer to an earlier request with the same Idempotency-Key
+      schema: { const: "yes" }
   parameters:
     RequestCheck:
       name: Lobster-Request-Check
@@ -400,8 +407,10 @@ components:
       name: Idempotency-Key
       in: header
       required: false
-      x-state: draft
-      description: At least 128 random bits for this call. No server has it until /v1/info gives a time.
+      x-state: fixed
+      description: >-
+        At least 128 random bits for this call. A second try sends the same key and the same bytes. Only when
+        idempotency in /v1/info gives a time.
       schema: { type: string, pattern: "^[A-Za-z0-9_-]{22,64}$" }
   responses:
     Ok:
@@ -453,7 +462,7 @@ components:
                 "404": [not_found, record_not_found]
                 "405": [method_not_allowed]
                 "408": [request_timeout]
-                "409": [id_exists, not_unique, broken_link, backup_running, no_backup_dir, cursor_expired, key_reused, in_progress, record_changed]
+                "409": [id_exists, not_unique, broken_link, backup_running, no_backup_dir, cursor_expired, key_reused, record_changed]
                 "413": [request_too_large]
                 "421": [wrong_host]
                 "422": [required, check_failed, query_too_large, query_timeout, result_too_large]
@@ -470,11 +479,20 @@ components:
               type: string
               description: The message with values, only with the request header Lobster-Error-Values. Do not write it to a log.
     Id:
-      description: In an answer, always a string. A request can also use a number.
+      description: >-
+        The id of a record in a request, from 1 to 9223372036854775807, as a string or a number. 0 is not an id. The server
+        answers it like an id that no record has. A zero in front, such as "01", is 400. README.md has the answer of each operation.
       type: [string, integer]
-      pattern: "^[0-9]{1,19}$"
-      minimum: 0
-    AnswerId: { type: string, pattern: "^[0-9]{1,19}$" }
+      pattern: "^[1-9][0-9]{0,18}$"
+      minimum: 1
+    AnswerId:
+      description: >-
+        The id of a record in an answer, always a string. "0" means "no id", and it is never the id of a record. It is only in
+        inserted_ids of a repeated answer (with the header Lobster-Replayed), in the place of an id that the answer does not tell.
+        The other ids keep their positions. An SDK MUST NOT give "0" to the program as an id. In refs, defaults, a dry run
+        and the history, "0" is a wrong answer: an id that the answer does not tell is missing there.
+      type: string
+      pattern: "^(0|[1-9][0-9]{0,18})$"
     Count: { type: integer, minimum: 0, maximum: 9007199254740991 }
     Decimal:
       description: For decimal and money, in both directions. Never a JSON number.
@@ -490,7 +508,8 @@ components:
       description: >
         int, link, decimal and money are strings in an answer. A decimal and money have the schema
         Decimal in a request too, and the server refuses a number for them. README.md has the form of
-        each type. The type of a value is in `types` of the answer or in /v1/schema.
+        each type. The type of a value is in `types` of the answer or in /v1/schema. A link of a record is
+        null or the id of a record, and never "0".
       type: [string, number, boolean, "null", object, array]
     Row:
       type: array
@@ -640,7 +659,7 @@ components:
         Values that the client read before. It needs the right to read the record and each field. Computed fields and
         fields with the type file or json are not allowed. When one value is different now, nothing is saved, and the
         answer is 409 record_changed with only the position of the change. README.md has the order of the checks.
-        Only in /v1/write.
+        Only in /v1/write and in the tool write of /mcp.
       x-state: draft
       type: object
       minProperties: 1
@@ -657,7 +676,13 @@ components:
       required: [committed, inserted_ids]
       properties:
         committed: { const: true }
-        inserted_ids: { type: array, items: { $ref: "#/components/schemas/AnswerId" } }
+        inserted_ids:
+          description: >-
+            One id for each insert, in the order of the request. In a repeated answer, "0" is in the place of a record that somebody
+            removed with purge. For a token with a role of the database, "0" is also in the place of a record that it cannot read now,
+            or that is gone.
+          type: array
+          items: { $ref: "#/components/schemas/AnswerId" }
         change: { $ref: "#/components/schemas/Count" }
         defaults:
           type: array
@@ -705,6 +730,71 @@ components:
       properties:
         dry_run: { type: boolean, default: false }
         reason: { type: string }
+        create:
+          description: >-
+            A new collection in the transaction of the load, with the members of the operation create_collection. A server
+            that has it says so with load_create in /v1/info.
+          x-state: draft
+          type: object
+          additionalProperties: false
+          required: [collection, fields]
+          properties:
+            collection: { type: string }
+            fields:
+              type: array
+              items: { $ref: "#/components/schemas/NewField" }
+            checks:
+              type: array
+              items:
+                type: object
+                additionalProperties: false
+                required: [condition]
+                properties:
+                  condition: { type: string }
+                  message: { type: string }
+            computed:
+              type: array
+              items:
+                type: object
+                additionalProperties: false
+                required: [name, expression]
+                properties:
+                  name: { type: string }
+                  expression: { type: string }
+            unique_together:
+              type: array
+              items: { type: array, items: { type: string } }
+    NewField:
+      x-state: draft
+      type: object
+      additionalProperties: false
+      required: [name, type]
+      properties:
+        name: { type: string }
+        type: { type: string, description: "Such as string, decimal or link customers" }
+        required: { type: boolean, default: false }
+        unique: { type: boolean, default: false }
+        indexed: { type: boolean, default: false }
+        default: { description: A value for new records }
+        default_expression: { type: string }
+        auto: { type: string, description: "A template for automatic numbers, such as INV-{year}-{0000}" }
+    LoadLabel:
+      description: A name for a new record, only in this load. A server that has labels says so with load_refs in /v1/info.
+      x-state: draft
+      type: string
+      pattern: "^[A-Za-z0-9_-]{1,64}$"
+    LabeledInsert:
+      x-state: draft
+      type: object
+      additionalProperties: false
+      required: [op, collection, ref, record]
+      properties:
+        op: { const: insert }
+        collection: { type: string }
+        ref: { $ref: "#/components/schemas/LoadLabel" }
+        record:
+          description: "A link can be {\"ref\": \"LABEL\"} with a label of an earlier line. This is also so in an update."
+          $ref: "#/components/schemas/Record"
     Loaded:
       type: object
       required: [committed, inserted, updated, deleted]
@@ -715,6 +805,16 @@ components:
         inserted: { $ref: "#/components/schemas/Count" }
         updated: { $ref: "#/components/schemas/Count" }
         deleted: { $ref: "#/components/schemas/Count" }
+        refs:
+          description: The id of each label. Never in a dry run.
+          x-state: draft
+          type: object
+          maxProperties: 100000
+          additionalProperties: { $ref: "#/components/schemas/AnswerId" }
+        refs_complete:
+          description: In place of refs, in a repeated answer to a load that had labels
+          x-state: draft
+          const: false
     HistoryRequest:
       type: object
       additionalProperties: false
@@ -792,11 +892,20 @@ components:
         request_check:
           description: Missing in a server that ignores the header Lobster-Request-Check
           type: boolean
+        load_create:
+          description: The first line of a load can have create. Missing in a server that refuses it.
+          x-state: draft
+          type: boolean
+        load_refs:
+          description: A load can have labels. Missing in a server that refuses them.
+          x-state: draft
+          type: boolean
         limits:
           type: object
           description: >-
             load_bytes and mcp_request_bytes are missing in a version that does not have these limits. A client MUST NOT
-            guess them.
+            guess them. Draft: a server with load_create or load_refs also has load_labels, the most labels of a load (100000),
+            and load_head_bytes, the most bytes of its first line (1048576).
           required: [request_bytes, response_bytes, file_bytes, rows, requests_per_second]
           additionalProperties: { $ref: "#/components/schemas/Count" }
     Schema:

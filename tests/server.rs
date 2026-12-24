@@ -213,7 +213,7 @@ fn a_value_cannot_change_a_query() {
 }
 
 #[test]
-#[ignore = "the server at the commit in COMPATIBILITY.md rounds this number"]
+#[ignore = "the server rounds a number in json that is not a whole number to 64 bits"]
 fn a_json_number_keeps_each_digit() {
     let server = RealServer::start("new");
     let db = server.client("admin");
@@ -223,6 +223,22 @@ fn a_json_number_keeps_each_digit() {
     db.write(&[insert], &WriteOptions::new()).unwrap();
     let result = db.query(&Query::new("products | select more")).unwrap();
     assert_eq!(shown(&result.rows[0][0]), sent.as_str());
+}
+
+#[test]
+#[ignore = "needs LOBSTER_BIN"]
+fn a_json_number_of_64_bits_stays_the_same() {
+    let server = RealServer::start("new");
+    let db = server.client("admin");
+    let text = concat!(
+        "{\"a\":[18446744073709551615,-9223372036854775808,9007199254740993,",
+        "0.9452706955539223,0.19688968915087834,0.30000000000000004]}"
+    );
+    let sent = Json::parse(text).unwrap();
+    let insert = Change::insert("products", Record::from([("more", sent.into())]));
+    db.write(&[products(), insert], &WriteOptions::new()).unwrap();
+    let result = db.query(&Query::new("products | select more")).unwrap();
+    assert_eq!(shown(&result.rows[0][0]), text);
 }
 
 #[test]

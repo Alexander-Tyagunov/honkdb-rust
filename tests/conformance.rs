@@ -22,10 +22,11 @@ use lobsterdb::{
     Change, Client, Decimal, Error, FilePlace, HistoryRequest, Kind, NewFile, Param, Query,
     QueryResult, Record, State, Value, WriteOptions,
 };
+use serde_json::value::RawValue;
 use serde_json::{Value as Json, json};
 
 /// The version of the cases that this file knows.
-const VERSION: &str = "1.1";
+const VERSION: &str = "1.3";
 
 const NO_CALL: &str = "the client has no call for this route or this method";
 const OWN_HEADERS: &str = "a caller cannot set or change this header";
@@ -34,6 +35,10 @@ const OWN_CHECK: &str =
 const OWN_JSON: &str = "the client writes the JSON itself, so it cannot send this body";
 const OWN_LIMIT: &str = "the client refuses this input before it sends it";
 const OWN_TYPE: &str = "the client always sends the type of a decimal or a float in its right form";
+/// [`the_client_refuses_a_wrong_id_itself`] sends these.
+const OWN_ID: &str = "the client refuses this id before it sends it";
+const NUMBER_ID: &str = "an id is an integer here, so it cannot have a zero in front";
+const NO_KEY: &str = "the client sends no Idempotency-Key";
 const OTHER_CASE: &str = "it looks at the result of a case that the client cannot send";
 
 /// Each case that does not run, with its file and the reason. Each other case runs.
@@ -126,6 +131,38 @@ const SKIPPED: &[(&str, &str, &[&str])] = &[
         ],
     ),
     (
+        "labels",
+        NO_CALL,
+        &[
+            "the server has labels",
+            "a dry run with labels",
+            "a role cannot create a collection",
+            "a role gets the same for a hidden name",
+            "an unknown member in create",
+            "a collection and labels",
+            "a collection that exists",
+            "a label that no line has",
+            "a label of another collection",
+            "a label two times",
+            "a label and an id",
+            "a label with another character",
+            "a link to no record",
+            "a role gets its labels",
+            "labels with a key",
+            "no labels in a repeated answer",
+        ],
+    ),
+    (
+        "labels",
+        OTHER_CASE,
+        &[
+            "no collection after a dry run",
+            "the links are there",
+            "a label in a write",
+            "only complete loads are there",
+        ],
+    ),
+    (
         "load",
         OTHER_CASE,
         &[
@@ -134,6 +171,36 @@ const SKIPPED: &[(&str, &str, &[&str])] = &[
             "load: no part of a load that failed",
         ],
     ),
+    (
+        "repeat",
+        NO_CALL,
+        &["the server keeps keys", "a load with the key", "a load", "the same load again"],
+    ),
+    (
+        "repeat",
+        NO_KEY,
+        &[
+            "a write",
+            "the same write again",
+            "another write with the key",
+            "a dry run does not look for the key",
+            "the key of another token",
+            "a role gets its answer again",
+            "two records of a role",
+            "0 is in its place",
+            "an error does not use a key",
+            "the key after an error",
+            "the id is gone from the answer",
+            "a key that is too short",
+            "a key with another character",
+            "two keys",
+            "a key for a query",
+            "a key without a token",
+            "a new key without the right",
+            "the old key without the right",
+        ],
+    ),
+    ("repeat", OTHER_CASE, &["it is there one time", "the first one goes away", "a purge"]),
     (
         "request_check",
         NO_CALL,
@@ -198,6 +265,20 @@ const SKIPPED: &[(&str, &str, &[&str])] = &[
         &["a file name in the address", "a repeated part of the address"],
     ),
     (
+        "requests",
+        OWN_ID,
+        &[
+            "change the id 0",
+            "change the id 0 as a number",
+            "delete the id 0",
+            "purge the id 0",
+            "the file of the id 0",
+            "store a file in the id 0",
+            "look for a link to the id 0",
+            "a new record with the id 0",
+        ],
+    ),
+    (
         "schema",
         NO_CALL,
         &[
@@ -226,7 +307,20 @@ const SKIPPED: &[(&str, &str, &[&str])] = &[
         OWN_TYPE,
         &["a decimal as a number", "a fraction without a type", "an unknown type"],
     ),
-    ("values", OWN_LIMIT, &["an id with a zero"]),
+    (
+        "values",
+        OWN_ID,
+        &["an id with a zero", "a new id with a zero in front", "an id with a zero in front"],
+    ),
+    (
+        "values",
+        NUMBER_ID,
+        &[
+            "a history of an id with a zero in front",
+            "a file of an id with a zero in front",
+            "store a file in an id with a zero in front",
+        ],
+    ),
 ];
 
 /// Cases that run, but whose answer must be the same as that of a case in [`SKIPPED`]. The rest is checked.
@@ -318,12 +412,43 @@ fn param(json: &Json) -> Param {
     if !json.is_object() {
         return value(json).into();
     }
+    if json["type"] == "float" {
+        return json["value"].as_f64().unwrap().into();
+    }
     let text = json["value"].as_str().unwrap();
     match json["type"].as_str().unwrap().split_once(' ') {
         Some(("money", currency)) => Param::money(currency, text.parse().unwrap()),
         Some(("link", collection)) => Param::link(collection, text.parse().unwrap()),
         _ => panic!("no parameter of the client has the type {}", json["type"]),
     }
+}
+
+/// The body of a case that gives its bytes. A part is a text, or a text that is there several times.
+fn joined_parts(case: &Json) -> String {
+    let part = |part: &Json| match part {
+        Json::String(text) => text.clone(),
+        _ => {
+            let times = part["times"].as_u64().unwrap().try_into().unwrap();
+            part["repeat"].as_str().unwrap().repeat(times)
+        }
+    };
+    list(&case["parts"]).iter().map(part).collect()
+}
+
+/// Reads the changes from the bytes of a case. Each value keeps its text, such as a number with 309 digits.
+fn exact_changes(body: &str) -> Vec<Change> {
+    type Changes = BTreeMap<String, Box<RawValue>>;
+    let mut body: BTreeMap<String, Vec<Changes>> = serde_json::from_str(body).unwrap();
+    let changes = body.remove("changes").unwrap();
+    assert!(body.is_empty());
+    let change = |mut members: Changes| {
+        let op: String = serde_json::from_str(members.remove("op").unwrap().get()).unwrap();
+        let exact = |raw: &RawValue| Value::from(lobsterdb::Json::parse(raw.get()).unwrap());
+        let members: Record =
+            members.iter().map(|(name, raw)| (name.as_str(), exact(raw))).collect();
+        Change::operation(op, members)
+    };
+    changes.into_iter().map(change).collect()
 }
 
 /// Decodes `%C3%A4` and the like.
@@ -377,6 +502,11 @@ fn send(db: &Client, case: &Json) -> Result<Json, Error> {
                 query = query.max_rows(rows.try_into().unwrap());
             }
             db.query(&query).map(|result| shown_result(&result))
+        }
+        ("POST", "/v1/write") if case.get("parts").is_some() => {
+            let changes = exact_changes(&joined_parts(case));
+            let result = db.write(&changes, &WriteOptions::new())?;
+            Ok(shown_change(result.change))
         }
         ("POST", "/v1/write") => {
             only(&["changes", "dry_run"]);
@@ -446,10 +576,8 @@ fn send(db: &Client, case: &Json) -> Result<Json, Error> {
             Ok(json!({ "name": file.name, "text": String::from_utf8(file.content).unwrap() }))
         }
         ("PUT", "/v1/file") => {
-            let content: String =
-                list(&case["parts"]).iter().map(|p| p.as_str().unwrap()).collect();
-            let mut file =
-                NewFile::new(decode(header(case, "Lobster-File-Name").unwrap()), content);
+            let name = decode(header(case, "Lobster-File-Name").unwrap());
+            let mut file = NewFile::new(name, joined_parts(case));
             file.media_type = header(case, "Content-Type").map(str::to_owned);
             db.upload_file(&place(), &file).map(shown_change)
         }
@@ -725,7 +853,7 @@ macro_rules! files {
     };
 }
 
-files!(connection expected export hidden hidden_schema load rate request_check requests schema tokens values);
+files!(connection expected export hidden hidden_schema labels load rate repeat request_check requests schema tokens values);
 
 /// The names of the files in the folder, in the order of the alphabet.
 fn names() -> BTreeSet<String> {
@@ -792,6 +920,20 @@ fn each_file_and_each_case_is_known() {
     }
 }
 
+#[test]
+fn the_client_refuses_a_wrong_id_itself() {
+    let server = Server::start(|request| Reply::json(request, SAVED));
+    for (file, _, names) in SKIPPED.iter().filter(|(_, reason, _)| *reason == OWN_ID) {
+        let content = read_json(&format!("{file}.json"));
+        for case in list(&content["cases"]).iter().filter(|case| names.contains(&name(case))) {
+            let error = send(&server.client(), case).unwrap_err();
+            let seen = (error.kind(), error.status());
+            assert_eq!(seen, (Kind::Request, None), "{file}: {}", name(case));
+        }
+    }
+    assert!(server.requests().is_empty());
+}
+
 /// The client writes its requests itself. This shows that it sends what a case has, without a real server.
 #[test]
 fn the_client_sends_each_case_as_it_is() {
@@ -827,10 +969,15 @@ fn check_request(case: &Json, token: &str, request: &Request) {
             body["id"] = body["id"].to_string().into();
         }
         assert_eq!(body, case["json"], "{name}");
+    } else if path == "/v1/write" {
+        // The client has its own order of the members and no spaces. But it must not shorten a number.
+        let (got, wanted) = (request.text(), joined_parts(case));
+        let digits = |text: &str| text.bytes().filter(u8::is_ascii_digit).count();
+        assert_eq!(digits(got), digits(&wanted), "{name}");
+        let json = |text: &str| serde_json::from_str::<Json>(text).unwrap();
+        assert_eq!(json(got), json(&wanted), "{name}");
     } else {
-        let parts: String =
-            list(&case["parts"]).iter().map(|part| part.as_str().unwrap()).collect();
-        assert_eq!(request.text(), parts, "{name}");
+        assert_eq!(request.text(), joined_parts(case), "{name}");
     }
     for header in list(&case["headers"]) {
         let (header, value) = (header[0].as_str().unwrap(), header[1].as_str());

@@ -73,8 +73,9 @@ The client sends 0 and an empty text as they are, with two exceptions:
 exact text and does not calculate: give the text to the number library of your choice.
 
 `Value::Json` keeps the text of the server without a change. An object in it can have a name twice, because the
-server saves the text of a user as it is. Send a number with many digits in it as a string, because a server can round
-a JSON number.
+server saves the text of a user as it is. The server keeps whole
+numbers from -2^63 to 2^64 - 1 in it. It rounds each other number to a 64-bit float, without an error, and `1.50` can
+come back as `1.5`. So send a number that must keep all its digits as a string, or use a `decimal` field.
 
 For `in $name`, give a `Vec` or `Param::list`.
 
