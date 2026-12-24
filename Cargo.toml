@@ -7,7 +7,7 @@ description = "The client for a LobsterDB server"
 license = "Apache-2.0"
 repository = "https://github.com/Alexander-Tyagunov/lobsterdb-rust"
 publish = false
-exclude = ["/conformance", "/scripts"]
+exclude = ["/conformance", "/scripts", "/tests/conformance.rs"]
 
 [dependencies]
 httparse = "1.10.1"

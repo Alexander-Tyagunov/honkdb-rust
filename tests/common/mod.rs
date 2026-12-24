@@ -1,6 +1,8 @@
 //! A small server for the tests. It can also answer in ways that a real server never does.
 #![allow(dead_code, reason = "each test file uses another part")]
 
+pub mod real;
+
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

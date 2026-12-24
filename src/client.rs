@@ -169,10 +169,16 @@ impl Client {
         self.transport.send(&call).map(|answer| answer.lease.give_back())
     }
 
-    /// Returns true when the server can answer queries. It does not send the token, and it does not repeat the
-    /// call: "not ready" is an answer.
+    /// Returns true when the server can answer queries. It does not send the token. "Not ready" is an answer, so
+    /// the client does not wait for a busy server here.
     pub fn ready(&self) -> Result<bool, Error> {
-        let call = Call { max: MAX_STATUS, is_public: true, ..self.get("ready", "/readyz") };
+        let call = Call {
+            max: MAX_STATUS,
+            can_repeat: true,
+            asks_if_busy: true,
+            is_public: true,
+            ..self.get("ready", "/readyz")
+        };
         match self.transport.send(&call) {
             Ok(answer) => {
                 answer.lease.give_back();
@@ -218,6 +224,7 @@ impl Client {
             limit: self.call,
             is_read: true,
             can_repeat: false,
+            asks_if_busy: false,
             is_public: false,
         }
     }

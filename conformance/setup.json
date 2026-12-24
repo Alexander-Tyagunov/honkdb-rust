@@ -1,0 +1,25 @@
+{
+  "options": ["--host", "db.example.com"],
+  "changes": [
+    {"op": "keep_history", "days": 90},
+    {"op": "create_collection", "collection": "products", "fields": [
+      {"name": "name", "type": "string", "required": true, "unique": true},
+      {"name": "price", "type": "decimal"},
+      {"name": "stock", "type": "int"}]},
+    {"op": "create_collection", "collection": "orders", "fields": [
+      {"name": "owner", "type": "string"},
+      {"name": "total", "type": "money EUR"},
+      {"name": "product", "type": "link products"},
+      {"name": "status", "type": "choice [open, paid]", "default": "open"},
+      {"name": "scan", "type": "file"}],
+      "checks": [{"condition": "total = null or total >= 0", "message": "the total cannot be negative"}]},
+    {"op": "create_collection", "collection": "salaries", "fields": [{"name": "amount", "type": "decimal"}]},
+    {"op": "insert", "collection": "products", "record": {"name": "Desk", "price": "80.5", "stock": "9007199254740993"}},
+    {"op": "insert", "collection": "products", "record": {"name": "Lamp", "price": "19.90"}},
+    {"op": "insert", "collection": "orders", "record": {"owner": "anna", "total": "24.5", "product": "1", "scan": {"name": "a.txt", "text": "mine"}}},
+    {"op": "insert", "collection": "orders", "record": {"owner": "bob", "total": "7777", "product": "2", "scan": {"name": "b.txt", "text": "BobMarker"}}},
+    {"op": "insert", "collection": "salaries", "record": {"amount": "7777"}},
+    {"op": "set_roles", "roles": [{"name": "own", "rule": "read products; write orders where owner = me()"}]}
+  ],
+  "tokens": {"read": "read", "write": "write", "admin": "admin", "anna": "own"}
+}

@@ -1,0 +1,14 @@
+{"cases": [
+  {"name": "export: rows and an end", "path": "/v1/export", "token": "read", "json": {"query": "orders | sort id | select id, total"}, "answer": {"status": 200, "headers": {"content-type": "application/x-ndjson"}, "text": "{\"columns\":[\"id\",\"total\"],\"types\":[\"int\",\"money EUR\"]}\n[\"1\",\"24.50\"]\n[\"2\",\"7777.00\"]\n{\"end\":true,\"rows\":2}\n"}},
+  {"name": "export: no rows", "path": "/v1/export", "token": "read", "json": {"query": "orders | where id = $id | select id", "params": {"id": 99}}, "answer": {"status": 200, "headers": {"content-type": "application/x-ndjson"}, "text": "{\"columns\":[\"id\"],\"types\":[\"int\"]}\n{\"end\":true,\"rows\":0}\n"}},
+  {"name": "export: only the records of the role", "path": "/v1/export", "token": "anna", "json": {"query": "orders | select id, owner"}, "answer": {"status": 200, "headers": {"content-type": "application/x-ndjson"}, "text": "{\"columns\":[\"id\",\"owner\"],\"types\":[\"int\",\"string\"]}\n[\"1\",\"anna\"]\n{\"end\":true,\"rows\":1}\n"}},
+  {"name": "export: a hidden collection", "path": "/v1/export", "token": "anna", "json": {"query": "salaries"}, "answer": {"status": 400, "code": "unknown_name"}},
+  {"name": "export: a missing collection", "path": "/v1/export", "token": "anna", "json": {"query": "unknowns"}, "answer": {"status": 400, "code": "unknown_name"}},
+  {"name": "export: a hidden and a missing record", "path": "/v1/export", "token": "anna", "json": {"query": "orders | where id = $id | select id", "params": {"id": 2}}, "answer": {"status": 200, "headers": {"content-type": "application/x-ndjson"}, "text": "{\"columns\":[\"id\"],\"types\":[\"int\"]}\n{\"end\":true,\"rows\":0}\n"}},
+  {"name": "export: a wrong query", "path": "/v1/export", "token": "read", "json": {"query": "orders | where"}, "answer": {"status": 400, "code": "invalid_query"}},
+  {"name": "export: a member of another call", "path": "/v1/export", "token": "read", "json": {"query": "orders", "max_rows": 1}, "answer": {"status": 400, "code": "invalid_request"}},
+  {"name": "export: an unknown member", "path": "/v1/export", "token": "read", "json": {"query": "orders", "rows": 1}, "answer": {"status": 400, "code": "invalid_request"}},
+  {"name": "export: earlier data needs write", "path": "/v1/export", "token": "read", "json": {"query": "orders as of today()"}, "answer": {"status": 403, "code": "not_allowed"}},
+  {"name": "export: earlier data and a role", "path": "/v1/export", "token": "anna", "json": {"query": "orders as of today()"}, "answer": {"status": 403, "code": "not_allowed"}},
+  {"name": "export: no token", "path": "/v1/export", "json": {"query": "orders"}, "answer": {"status": 401, "code": "unauthorized"}}
+]}

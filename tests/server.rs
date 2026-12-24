@@ -2,14 +2,14 @@
 //! own databases in the temporary folder. `scripts/check.sh` runs them.
 #![allow(clippy::expect_used, clippy::indexing_slicing, clippy::panic, clippy::unwrap_used)]
 
-use std::fs::{self, File};
-use std::net::{TcpListener, TcpStream};
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+mod common;
+
+use std::fs;
+use std::process::Command;
 use std::thread;
 use std::time::Duration;
 
+use common::real::RealServer;
 use lobsterdb::{
     Appointment, Change, Client, Date, Decimal, FilePlace, HistoryRequest, Json, Kind, NewFile,
     Param, Query, Record, Timestamp, Value, WriteOptions,
@@ -17,90 +17,6 @@ use lobsterdb::{
 
 /// A text that must not come into the log of the server.
 const MARK: &str = "mark-4c19";
-
-struct RealServer {
-    folder: PathBuf,
-    bin: PathBuf,
-    process: Child,
-    port: u16,
-}
-
-impl RealServer {
-    /// `command` makes the database: `new` or `demo`.
-    fn start(command: &str) -> Self {
-        static COUNT: AtomicUsize = AtomicUsize::new(0);
-        let bin = PathBuf::from(std::env::var_os("LOBSTER_BIN").expect("LOBSTER_BIN is not set"));
-        let count = COUNT.fetch_add(1, Ordering::Relaxed);
-        let folder = format!("lobsterdb-rust-{}-{count}", std::process::id());
-        let folder = std::env::temp_dir().join(folder);
-        // This fails when the folder exists, so no other data is in danger.
-        fs::create_dir(&folder).unwrap();
-        let database = folder.join("test.lobster");
-        run(&bin, &[command], &database, &[]);
-        // Another program can take the port before the server does. Then the test fails.
-        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let log = File::create(folder.join("log")).unwrap();
-        let process = Command::new(&bin)
-            .arg("serve")
-            .arg(&database)
-            .args(["--listen", &format!("127.0.0.1:{port}"), "--backup-dir"])
-            .arg(&folder)
-            .env_clear()
-            .stdin(Stdio::null())
-            .stdout(log.try_clone().unwrap())
-            .stderr(log)
-            .spawn()
-            .unwrap();
-        let server = RealServer { folder, bin, process, port };
-        for _ in 0..200 {
-            if TcpStream::connect(("127.0.0.1", port)).is_ok() {
-                return server;
-            }
-            thread::sleep(Duration::from_millis(25));
-        }
-        panic!("the server did not start: {}", server.log());
-    }
-
-    fn url(&self) -> String {
-        format!("http://127.0.0.1:{}", self.port)
-    }
-
-    /// Each call makes a new token.
-    fn token(&self, role: &str) -> String {
-        let database = self.folder.join("test.lobster");
-        let text = run(&self.bin, &["token", "add"], &database, &[role, "--role", role]);
-        text.split_whitespace().find(|word| word.starts_with("lob_")).unwrap().to_owned()
-    }
-
-    fn client(&self, role: &str) -> Client {
-        Client::new(&self.url(), &self.token(role)).unwrap()
-    }
-
-    fn log(&self) -> String {
-        fs::read_to_string(self.folder.join("log")).unwrap()
-    }
-
-    fn stop(&mut self) {
-        self.process.kill().unwrap();
-        self.process.wait().unwrap();
-    }
-}
-
-impl Drop for RealServer {
-    fn drop(&mut self) {
-        // The test can have stopped the server already.
-        let _ = self.process.kill();
-        let _ = self.process.wait();
-        let _ = fs::remove_dir_all(&self.folder);
-    }
-}
-
-fn run(bin: &Path, before: &[&str], database: &Path, after: &[&str]) -> String {
-    let mut command = Command::new(bin);
-    let output = command.args(before).arg(database).args(after).env_clear().output().unwrap();
-    assert!(output.status.success(), "{before:?}: {}", String::from_utf8_lossy(&output.stderr));
-    String::from_utf8(output.stdout).unwrap()
-}
 
 fn collection(name: &str, fields: &[(&str, &str)]) -> Change {
     let field = |(name, kind): &(&str, &str)| {

@@ -47,6 +47,8 @@ pub(crate) struct Call<'a> {
     pub is_read: bool,
     /// The client can send it again itself.
     pub can_repeat: bool,
+    /// That the server is busy is the answer, and not a reason to send the call again.
+    pub asks_if_busy: bool,
     /// It needs no token.
     pub is_public: bool,
 }
@@ -353,7 +355,7 @@ fn refused(call: &Call<'_>, answer: Answer<'_>) -> Failure {
     let seconds =
         answer.head.only("retry-after").filter(|text| text.bytes().all(|c| c.is_ascii_digit()));
     let again = match (status, seconds.and_then(|text| text.parse().ok())) {
-        (429 | 503, Some(seconds)) if has_code => {
+        (429 | 503, Some(seconds)) if has_code && !call.asks_if_busy => {
             Again::After(Duration::from_secs(seconds).min(MAX_RETRY_AFTER))
         }
         _ => Again::Never,

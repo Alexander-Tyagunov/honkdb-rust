@@ -14,6 +14,17 @@ check off.
 
 Tested commits of LobsterDB: none yet.
 
+The tests are written for this version of LobsterDB:
+
+| | |
+| --- | --- |
+| Commit | `53f76d83ab85d01c16a49db8d714403e9bb116c5e588160e3fbdf5682c4ffc3b` |
+| SHA-256 of the program for the tests | `48b01141a5dfc5f192bc94d3e83e5b9fb0977408311e7bf2be663444f2faa1b6` |
+| Shared cases of the API | 1.1, from the same commit |
+
+`conformance/` has an unchanged copy of these cases and of `openapi.yaml`. `tests/conformance.rs` runs 98 of the 219
+cases. It lists each of the others with the reason, in most cases because the client has no call for the route.
+
 ## Rust
 
 | | Version |
@@ -23,10 +34,9 @@ Tested commits of LobsterDB: none yet.
 
 ## Not tested
 
-- A real server. The tests for it are in `tests/server.rs`.
+- A real server. The tests for it are in `tests/server.rs` and `tests/conformance.rs`.
 - Rust 1.85
 - Linux and Windows
-- The shared test cases of the API
 
 ## Differences from the Go client
 

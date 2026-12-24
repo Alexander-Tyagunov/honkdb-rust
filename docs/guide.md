@@ -192,10 +192,12 @@ Two things can go on in the background after the end of a call:
   example to look for a certificate that was taken back. The client cannot stop this check, so a call can take
   longer. With `Options::root_cas`, the client checks the certificate itself, without the network.
 
-The client repeats only `describe`, `query`, `history`, `download_file` and `health`, with at most three attempts:
+The client repeats only `describe`, `query`, `history`, `download_file`, `health` and `ready`, with at most three
+attempts:
 
 - after a connection that failed or broke,
-- after a busy server that gives a time in `Retry-After`. The client waits at most 10 s for it,
+- after a busy server that gives a time in `Retry-After`. The client waits at most 10 s for it. `ready` does not
+  wait, because "not ready" is its answer,
 - one time after an answer that belongs to another request.
 
 ## Connections and safety
