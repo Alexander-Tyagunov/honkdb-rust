@@ -31,6 +31,13 @@
     allow(clippy::expect_used, clippy::indexing_slicing, clippy::panic, clippy::unwrap_used)
 )]
 
+// The tests in the crate use the same small server as those outside, which know the crate by its name.
+#[cfg(test)]
+extern crate self as lobsterdb;
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod common;
+
 mod address;
 mod answer;
 mod client;
@@ -41,6 +48,7 @@ mod files;
 mod http;
 mod json;
 mod key;
+mod moment;
 mod options;
 mod request;
 mod scan;

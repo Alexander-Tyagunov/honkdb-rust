@@ -1,8 +1,10 @@
 //! The key that makes a second try of a write safe.
 
-use std::time::{Duration, Instant, SystemTime};
+use std::time::Duration;
 
 use zeroize::Zeroizing;
+
+use crate::moment::Moment;
 
 /// 6 bits for each character, so this is enough for 128 bits. It is also the least that the server accepts.
 const LENGTH: usize = 22;
@@ -12,14 +14,12 @@ pub(crate) struct WriteKey {
     text: Zeroizing<String>,
     /// How long the server keeps the key.
     life: Duration,
-    /// The moment before the first try, on two clocks. The first one can stand still while the computer sleeps,
-    /// and a person can change the second one.
-    start: Instant,
-    start_time: SystemTime,
+    /// The moment before the first try sends its first byte.
+    start: Moment,
 }
 
 impl WriteKey {
-    pub fn new(random: &[u8; 16], life: Duration) -> Self {
+    pub fn new(random: &[u8; 16], life: Duration, start: Moment) -> Self {
         let mut rest = Zeroizing::new(u128::from_le_bytes(*random));
         // It never grows, because a larger one would leave the old one in the memory.
         let mut text = Zeroizing::new(String::with_capacity(LENGTH));
@@ -27,7 +27,7 @@ impl WriteKey {
             text.push(letter((*rest & 63) as u8));
             *rest >>= 6;
         }
-        WriteKey { text, life, start: Instant::now(), start_time: SystemTime::now() }
+        WriteKey { text, life, start }
     }
 
     pub fn secret(&self) -> &str {
@@ -40,15 +40,8 @@ impl WriteKey {
     }
 
     /// Tells if another try can start. That is far from the end of the key, where the write could be saved again.
-    pub fn can_repeat(&self) -> bool {
-        self.can_repeat_at(Instant::now(), SystemTime::now())
-    }
-
-    fn can_repeat_at(&self, now: Instant, time: SystemTime) -> bool {
-        let half = self.life / 2;
-        // A clock that went back does not tell the age.
-        let is_young = time.duration_since(self.start_time).is_ok_and(|age| age <= half);
-        is_young && now.saturating_duration_since(self.start) <= half
+    pub fn can_repeat(&self, now: Moment) -> bool {
+        self.start.is_within(self.life / 2, now)
     }
 }
 
@@ -68,6 +61,7 @@ mod tests {
     use std::collections::HashSet;
 
     use super::*;
+    use crate::moment::Clocks;
 
     const HOUR: Duration = Duration::from_secs(3600);
 
@@ -77,9 +71,9 @@ mod tests {
         assert_eq!(letters.len(), 64);
         assert!(letters.iter().all(|c| c.is_ascii_alphanumeric() || "-_".contains(*c)));
 
-        let mut keys = HashSet::new();
+        let (mut keys, now) = (HashSet::new(), Clocks::default().now());
         for bit in 0..128 {
-            let key = WriteKey::new(&(1_u128 << bit).to_le_bytes(), HOUR);
+            let key = WriteKey::new(&(1_u128 << bit).to_le_bytes(), HOUR, now);
             assert_eq!(key.secret().len(), 22);
             keys.insert(key.secret().to_owned());
         }
@@ -87,23 +81,17 @@ mod tests {
     }
 
     #[test]
-    fn a_repetition_starts_only_in_the_first_half_of_the_time() {
-        let mut key = WriteKey::new(&[0; 16], HOUR);
-        let after = |key: &WriteKey, now: u64, time: u64| {
-            let (now, time) = (Duration::from_secs(now), Duration::from_secs(time));
-            key.can_repeat_at(key.start + now, key.start_time + time)
+    fn a_repetition_starts_only_in_the_first_half_of_the_shortest_time() {
+        let start = Clocks::default().now();
+        let mut key = WriteKey::new(&[0; 16], HOUR, start);
+        let after = |key: &WriteKey, seconds: u64| {
+            let passed = Duration::from_secs(seconds);
+            key.can_repeat(start.moved(passed, passed, Duration::ZERO))
         };
-        assert!(after(&key, 0, 0) && after(&key, 1800, 1800));
-        assert!(!after(&key, 1801, 1800));
-        // The computer was asleep.
-        assert!(!after(&key, 5, 1801));
-        // Somebody set the clock back.
-        let before = key.start_time - Duration::from_secs(1);
-        assert!(!key.can_repeat_at(key.start, before));
-
+        assert!(after(&key, 0) && after(&key, 1800) && !after(&key, 1801));
         key.shorten(2 * HOUR);
-        assert!(!after(&key, 1801, 1801), "the time does not get longer");
+        assert!(!after(&key, 1801), "the time does not get longer");
         key.shorten(Duration::from_secs(60));
-        assert!(after(&key, 30, 30) && !after(&key, 31, 31));
+        assert!(after(&key, 30) && !after(&key, 31));
     }
 }

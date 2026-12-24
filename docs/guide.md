@@ -223,6 +223,9 @@ repeats its answer. Then `saved.replayed` is true, and the answer has no `defaul
 - The client sends a write again only when the connection broke, the answer was cut, or the answer did not have the
   right check value, for example a `502` of a proxy. It makes at most 3 tries, each on a new connection, with a short
   random wait. The time limit of the call holds for all of it, so a slow answer gets no second try.
+- No try starts when more than half of the time that the server keeps a key has passed since the first one. The client
+  looks at two clocks just before it sends: the steady one of the program, and the clock of the computer. When one of
+  them says that it is too late, or the clock of the computer went back, the result is `Kind::UnknownOutcome`.
 - The function of `edit` does not run again because of a lost answer.
 - **`Kind::UnknownOutcome` can still come**, when no try got a clear answer. If you call `write` again then, it has a
   new key and can save the changes a second time. So look first, as above.
@@ -324,6 +327,10 @@ The client cannot stop two things in time:
 - On macOS and Windows, the system checks the certificate when you give no authorities of your own. It can use the
   network for that, for example to look for a certificate that was taken back. So a call can take longer. On Linux,
   and always with `Options::root_cas`, the client checks the certificate itself, without the network.
+
+**When the computer sleeps during a call**, the clock for the time limit can stand still, for example on macOS and
+Linux. The call then goes on after the sleep with the time that was left, so a write that was not sent yet can be sent
+then. A write that was sent already is not sent again, except with `Options::write_keys` and by its rule for two clocks.
 
 The client repeats only `describe`, `query`, `history`, `download_file`, `health` and `ready`, with at most three
 attempts:

@@ -16,6 +16,7 @@ use crate::files;
 use crate::http::{Broken, Head, RequestHead};
 use crate::json::{self, Body};
 use crate::key::WriteKey;
+use crate::moment::Clocks;
 use crate::options::Options;
 use crate::scan::{Clock, Excess};
 
@@ -75,6 +76,8 @@ pub(crate) struct Transport {
     connector: Connector,
     pool: Pool,
     provider: Arc<CryptoProvider>,
+    /// Tells the age of a key and of an answer about keys. The time limit of a call is another thing.
+    pub clocks: Clocks,
 }
 
 /// Tells when another try can help.
@@ -126,6 +129,7 @@ impl Transport {
             connector: Connector::new(address, &provider, options.roots, options.connect)?,
             pool: Pool::new(options.reuse),
             provider,
+            clocks: Clocks::default(),
         })
     }
 
@@ -192,11 +196,11 @@ impl Transport {
         Some(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
     }
 
-    /// Makes the key for one write. Without a random number, nothing is sent.
+    /// Makes the key for one write, whose first try starts after this. Without a random number, nothing is sent.
     pub fn new_key(&self, op: &'static str, life: Duration) -> Result<WriteKey, Error> {
         let mut bytes = Zeroizing::new([0_u8; 16]);
         match self.provider.secure_random.fill(&mut *bytes) {
-            Ok(()) => Ok(WriteKey::new(&bytes, life)),
+            Ok(()) => Ok(WriteKey::new(&bytes, life, self.clocks.now())),
             Err(_) => Err(no_random(op)),
         }
     }
@@ -221,8 +225,8 @@ impl Transport {
             Some(conn) => (conn, true),
             None => (self.connector.connect(end).map_err(not_sent)?, false),
         };
-        // The connection can take long, so this is the last moment to look at the age.
-        if must_be_new && call.key.is_some_and(|key| !key.can_repeat()) {
+        // The computer can sleep in each step before this one. So the age is checked here, and the next step sends.
+        if must_be_new && call.key.is_some_and(|key| !key.can_repeat(self.clocks.now())) {
             let error =
                 Error::new(Kind::Timeout, call.op, "it is too late to send the write again");
             return Err(Failure::new(error.not_sent(), Again::Never));
