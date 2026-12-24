@@ -45,9 +45,11 @@ rows removed some. `result.request_id` finds the call in the log of the server.
 For an optional part of a request, `None` means "not set". As the value of a parameter or a field, it is null. In an
 answer, it means that the server did not give this part.
 
-The client sends 0 and an empty text as they are, with two exceptions. It refuses 0 as the id of a record in
-`Change::update`, `Change::delete`, `Param::link` and `FilePlace`, and as the number of a change in `Change::undo`.
-And it refuses an empty media type in `upload_file`.
+The client sends 0 and an empty text as they are, with two exceptions:
+
+- It refuses 0 as the id of a record or the number of a change in a `Change`, and as the id in `Param::link` and
+  `FilePlace`. In a `Change`, it also refuses a text such as `"0"`, `"01"` or `"+1"` there, and as the `id` in a record.
+- It refuses an empty media type in `upload_file`.
 
 ## Values
 
@@ -114,6 +116,8 @@ in the answer.
 
 `saved.inserted_ids` has one entry for each new record, in the order of the changes. An entry is `None` when the
 server gives no id for that record, for example because the token cannot read it. The record is saved all the same.
+
+`saved.defaults` can leave out a new record. Use its `id` to find the record, and not its position.
 
 ### Unknown outcome
 

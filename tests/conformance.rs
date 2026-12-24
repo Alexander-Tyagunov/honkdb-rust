@@ -226,6 +226,7 @@ const SKIPPED: &[(&str, &str, &[&str])] = &[
         OWN_TYPE,
         &["a decimal as a number", "a fraction without a type", "an unknown type"],
     ),
+    ("values", OWN_LIMIT, &["an id with a zero"]),
 ];
 
 /// Cases that run, but whose answer must be the same as that of a case in [`SKIPPED`]. The rest is checked.
@@ -401,15 +402,16 @@ fn send(db: &Client, case: &Json) -> Result<Json, Error> {
                 }));
             }
             let result = db.write(&changes, &WriteOptions::new())?;
-            let shown_id = |id: Option<i64>| id.unwrap_or(0).to_string();
-            let ids: Vec<String> = result.inserted_ids.iter().copied().map(shown_id).collect();
+            // The server writes "0" for a new record without an id.
+            let shown_id = |id: &Option<i64>| id.unwrap_or(0).to_string();
+            let ids: Vec<String> = result.inserted_ids.iter().map(shown_id).collect();
             let mut shown = shown_change(result.change);
             shown["inserted_ids"] = ids.into();
             if !result.defaults.is_empty() {
                 let defaults = result.defaults.iter().map(|defaults| {
                     json!({
                         "collection": defaults.collection,
-                        "id": shown_id(defaults.id),
+                        "id": defaults.id.to_string(),
                         "record": shown_record(&defaults.record),
                     })
                 });

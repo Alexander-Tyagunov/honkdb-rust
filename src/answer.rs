@@ -92,7 +92,8 @@ pub struct WriteResult {
     /// The number in the history. It is `None` when the database keeps none, when nothing changed, and for a
     /// token with a role of the database.
     pub change: Option<i64>,
-    /// The values that the server added to new records.
+    /// The values that the server added to new records. It can leave out a new record, so use [`Defaults::id`]
+    /// to find the record, and not the position.
     pub defaults: Vec<Defaults>,
     /// Is true when some defaults are missing here, because there are too many.
     pub are_defaults_cut: bool,
@@ -115,8 +116,8 @@ impl fmt::Debug for WriteResult {
 pub struct Defaults {
     /// The name of the collection.
     pub collection: String,
-    /// The id of the record. It is `None` in the same cases as in [`WriteResult::inserted_ids`].
-    pub id: Option<i64>,
+    /// The id of the record.
+    pub id: i64,
     /// Only the fields that the server added.
     pub record: Record,
 }
@@ -337,7 +338,7 @@ pub(crate) fn read_write(
         None => true,
     };
     Some(WriteResult {
-        inserted_ids: json::list(answer.get("inserted_ids"), changes, read_write_id)?,
+        inserted_ids: json::list(answer.get("inserted_ids"), changes, read_new_id)?,
         change: answer.optional("change", Object::count)?,
         defaults,
         are_defaults_cut: !is_complete,
@@ -380,7 +381,6 @@ pub(crate) fn read_history(
         let changes = json::list(answer.get("changes"), MAX_ENTRIES, entry)?;
         return Some(History { changes, records: Vec::new(), more, request_id });
     }
-    // Here each record has an id, and "0" is not one.
     let states = json::list(answer.get("states"), MAX_ENTRIES, |raw| {
         records.change(raw).filter(|change| change.id.is_some())
     })?;
@@ -471,13 +471,14 @@ fn read_int(raw: &str) -> Option<i64> {
     if is_digits(digits) { text.parse().ok() } else { None }
 }
 
-/// Reads the id of a record.
+/// Reads the id of a record. It is more than 0, and has no sign and no zero in front.
 fn read_id(raw: &str) -> Option<i64> {
-    read_int(raw).filter(|id| *id > 0)
+    let text = json::read_text(raw)?;
+    if is_digits(&text) && !text.starts_with('0') { text.parse().ok() } else { None }
 }
 
-/// Reads the id of a record in the answer to a write or a dry run. There, `"0"` means "no id".
-fn read_write_id(raw: &str) -> Option<Option<i64>> {
+/// Reads one of the `inserted_ids`. Only there, `"0"` means "no id".
+fn read_new_id(raw: &str) -> Option<Option<i64>> {
     if json::read_text(raw)? == "0" { Some(None) } else { read_id(raw).map(Some) }
 }
 
@@ -524,7 +525,12 @@ impl RecordReader {
         let mut record = BTreeMap::new();
         let is_valid = json::members(raw, |field, raw| {
             let known = self.types.get(collection).and_then(|fields| fields.get(&*field)).copied();
-            let kind = known.unwrap_or(if field == "id" { Type::Link } else { Type::Other });
+            let kind = match known {
+                // No field of a user can have this name.
+                None | Some(Type::Int) if field == "id" => Type::Link,
+                Some(kind) => kind,
+                None => Type::Other,
+            };
             let Some(value) = kind.read(raw) else { return false };
             self.take() && record.insert(field.into_owned(), value).is_none()
         });
@@ -546,7 +552,7 @@ impl RecordReader {
         let read = json::read_object(raw, STATES)?;
         let collection = read.text("collection").filter(|name| !name.is_empty())?;
         let id = match read.get("id") {
-            Some(raw) => read_write_id(raw)?,
+            Some(raw) => Some(read_id(raw)?),
             None => None,
         };
         let before = self.state(&collection, read.get("before"))?;
@@ -558,7 +564,7 @@ impl RecordReader {
         let read = json::read_object(raw, &["record"])?;
         let collection = read.text("collection").filter(|name| !name.is_empty())?;
         let record = self.record(&collection, read.get("record")?)?;
-        Some(Defaults { id: read_write_id(read.get("id")?)?, collection, record })
+        Some(Defaults { id: read_id(read.get("id")?)?, collection, record })
     }
 
     /// Reads a change of the history. `collection` is that of the request for one record.

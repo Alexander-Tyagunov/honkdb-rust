@@ -264,58 +264,100 @@ fn a_write_gives_the_defaults_of_the_server() {
     );
     let result = Server::with_json(text).client().write(&insert(), &WriteOptions::new()).unwrap();
     assert_eq!((result.inserted_ids.as_slice(), result.change), ([Some(9)].as_slice(), Some(3)));
-    assert_eq!(result.defaults[0].id, Some(9));
+    assert_eq!(result.defaults[0].id, 9);
     assert!(result.are_defaults_cut);
     assert_eq!(result.triggers.unwrap().as_str(), r#"[{"n":1.10}]"#);
     let price = result.defaults[0].record.get("price");
     assert_eq!(price, Some(&Value::Decimal("0.3".parse().unwrap())));
 }
 
+/// Texts that are never the id of a record.
+const WRONG_IDS: [&str; 9] = [
+    r#""00""#,
+    r#""01""#,
+    r#""-0""#,
+    r#""-1""#,
+    r#""+1""#,
+    r#""""#,
+    r#"" 1""#,
+    "1",
+    // One more than the largest one.
+    r#""9223372036854775808""#,
+];
+
 #[test]
-fn the_id_0_means_that_a_new_record_has_no_id() {
+fn a_new_record_can_have_no_id() {
     let three = [insert(), insert(), insert()].concat();
-    let write = concat!(
-        r#"{"committed":true,"inserted_ids":["7","0","9"],"change":3,"defaults":["#,
-        r#"{"collection":"things","id":"0","record":{}},{"collection":"things","id":"9","record":{}}]}"#,
-    );
-    let saved = Server::with_json(write).client().write(&three, &WriteOptions::new()).unwrap();
-    assert_eq!(saved.inserted_ids, [Some(7), None, Some(9)]);
-    let ids: Vec<_> = saved.defaults.iter().map(|defaults| defaults.id).collect();
-    assert_eq!(ids, [None, Some(9)]);
+    let write = |ids: &str, defaults: &str| {
+        let text = format!(
+            r#"{{"committed":true,"inserted_ids":["7",{ids},"9223372036854775807"],"change":3,"types":{{"things":{{"on":"link orders"}}}},"defaults":[{defaults}]}}"#
+        );
+        let server = Server::with_json(text);
+        let result = server.client().write(&three, &WriteOptions::new());
+        assert_eq!(server.requests().len(), 1);
+        result
+    };
+    // The server can leave out the defaults of a new record.
+    let last = r#"{"collection":"things","id":"9223372036854775807","record":{"id":"5","on":"6"}}"#;
+    let saved = write(r#""0""#, last).unwrap();
+    assert_eq!(saved.inserted_ids, [Some(7), None, Some(i64::MAX)]);
+    let [defaults] = saved.defaults.as_slice() else { panic!("there is not one record") };
+    assert_eq!(defaults.id, i64::MAX);
+    assert_eq!(defaults.record.get("on"), Some(&Value::Int(6)));
 
-    let dry = concat!(
-        r#"{"dry_run":true,"records":[{"collection":"a","id":"7"},{"collection":"b","id":"0"},"#,
-        r#"{"collection":"c","id":"9"}],"more":0}"#,
-    );
-    let result = Server::with_json(dry).client().dry_run(&three, &WriteOptions::new()).unwrap();
-    let ids: Vec<_> =
-        result.records.iter().map(|record| (record.collection.as_str(), record.id)).collect();
-    assert_eq!(ids, [("a", Some(7)), ("b", None), ("c", Some(9))]);
-
-    for wrong in [r#""00""#, r#""-0""#, r#""-1""#, r#""""#, r#"" 0""#, "0"] {
-        // The first "0" is the one of the new records, and the last one is that of the defaults.
-        let (start, end) = write.rsplit_once(r#""0""#).unwrap();
-        for text in [write.replacen(r#""0""#, wrong, 1), format!("{start}{wrong}{end}")] {
-            assert_ne!(text, write);
-            let server = Server::with_json(text);
-            let error = server.client().write(&three, &WriteOptions::new()).unwrap_err();
-            // The answer is wrong, but the write was sent.
-            assert_eq!(error.kind(), Kind::UnknownOutcome, "{wrong}");
-        }
-        let text = dry.replacen(r#""0""#, wrong, 1);
-        let error =
-            Server::with_json(text).client().dry_run(&three, &WriteOptions::new()).unwrap_err();
-        assert_eq!(error.kind(), Kind::Protocol, "{wrong}");
+    // The answer is wrong, but the write was sent.
+    for wrong in WRONG_IDS {
+        assert_eq!(write(wrong, "").unwrap_err().kind(), Kind::UnknownOutcome, "{wrong}");
     }
+    // Only the list of the new ids can have "0".
+    for wrong in WRONG_IDS.into_iter().chain([r#""0""#]) {
+        for right in [r#""9223372036854775807""#, r#""5""#, r#""6""#] {
+            let error = write(r#""8""#, &last.replacen(right, wrong, 1)).unwrap_err();
+            assert_eq!(error.kind(), Kind::UnknownOutcome, "{wrong} for {right}");
+        }
+    }
+}
 
-    // In the history, "0" has no meaning.
+#[test]
+fn a_wrong_id_in_the_answer_to_a_read_is_an_error() {
+    let dry = concat!(
+        r#"{"dry_run":true,"types":{"things":{"on":"link orders"}},"more":0,"#,
+        r#""records":[{"collection":"things","id":"4","after":{"id":"5","on":"6"}}]}"#,
+    );
     let history = concat!(
         r#"{"change":4,"at":"2026-01-02T03:04:05Z","records":1,"more":0,"#,
-        r#""states":[{"collection":"things","id":"0"}]}"#,
+        r#""types":{"things":{"id":"int","on":"link orders"}},"#,
+        r#""states":[{"collection":"things","id":"4","before":{"id":"5","on":"6"}}]}"#,
     );
-    let part = HistoryRequest { change: Some(4), ..Default::default() };
-    let error = Server::with_json(history).client().history(&part).unwrap_err();
-    assert_eq!(error.kind(), Kind::Protocol);
+    let ask = |name: &str, text: String| -> Result<(), Error> {
+        let db = Server::with_json(text);
+        let db = db.client();
+        let part = HistoryRequest { change: Some(4), ..Default::default() };
+        match name {
+            "dry run" => db.dry_run(&insert(), &WriteOptions::new()).map(drop),
+            "history" => db.history(&part).map(drop),
+            _ => db.query(&Query::new("things")).map(drop),
+        }
+    };
+    let query = row(r#""link orders""#, r#""5""#);
+    for (name, text, ids) in [
+        ("dry run", dry, &[r#""4""#, r#""5""#, r#""6""#][..]),
+        ("history", history, &[r#""4""#, r#""5""#, r#""6""#][..]),
+        ("query", query.as_str(), &[r#""5""#][..]),
+    ] {
+        ask(name, text.to_owned()).unwrap();
+        for wrong in WRONG_IDS.into_iter().chain([r#""0""#]) {
+            for right in ids {
+                let error = ask(name, text.replacen(right, wrong, 1)).unwrap_err();
+                assert_eq!(error.kind(), Kind::Protocol, "{name}: {wrong} for {right}");
+            }
+        }
+    }
+
+    // An integer of a result can be 0, also in a column with the name id.
+    let text = row(r#""int""#, r#""0""#).replacen("\"c0\"", "\"id\"", 1);
+    let result = Server::with_json(text).client().query(&Query::new("things")).unwrap();
+    assert_eq!((result.columns[0].as_str(), &result.rows[0][0]), ("id", &Value::Int(0)));
 }
 
 #[test]

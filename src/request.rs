@@ -261,9 +261,14 @@ impl Change {
             if name == "op" {
                 return Err(Error::refuse("a member cannot have the name op"));
             }
-            if matches!(value, Value::Int(id) if *id <= 0) && (name == "id" || name == "change") {
+            let number = match (name.as_str(), value) {
+                ("id" | "change", _) => Some(value),
+                ("record" | "expected", Value::Record(fields)) => fields.get("id"),
+                _ => None,
+            };
+            if number.is_some_and(is_wrong_number) {
                 return Err(Error::refuse(
-                    "the number of a record or a change must be more than 0",
+                    "the number of a record or a change must be more than 0, without a sign or a zero in front",
                 ));
             }
             value.write(object.name(name), 0)?;
@@ -271,6 +276,19 @@ impl Change {
         object.end();
         Ok(())
     }
+}
+
+/// Tells if a value cannot be the number of a record or a change, because it is 0 or starts with a zero or a
+/// sign. It looks at the JSON, so a text, a [`Decimal`] and a [`Json`](crate::Json) have the same rule as an
+/// integer.
+fn is_wrong_number(value: &Value) -> bool {
+    let mut raw = String::new();
+    // A value that has no JSON gets its own error.
+    if value.write(&mut raw, 0).is_err() {
+        return false;
+    }
+    let text = json::read_text(&raw);
+    text.as_deref().unwrap_or(raw.trim()).starts_with(['0', '+', '-'])
 }
 
 /// Hides the values.
@@ -460,6 +478,51 @@ mod tests {
         let many = (0..1001).fold(Query::new(""), |query, n| query.param(format!("p{n}"), n));
         assert!(many.body().is_err());
         assert!(history_body(&HistoryRequest { id: Some(-1), ..Default::default() }).is_err());
+    }
+
+    #[test]
+    fn a_wrong_number_of_a_record_is_not_sent() {
+        let json = |text: &str| Value::from(Json::parse(text).unwrap());
+        let decimal = |text: &str| Value::from(text.parse::<Decimal>().unwrap());
+        let write = |op: &str, args: Record| {
+            write_body(&[Change::operation(op, args)], &WriteOptions::new(), false)
+        };
+        let in_record = |member: &str, id: Value| {
+            write("update", Record::from([(member, Record::from([("id", id)]).into())]))
+        };
+        for wrong in [
+            0.into(),
+            (-1).into(),
+            "0".into(),
+            "00".into(),
+            "01".into(),
+            "+1".into(),
+            "-0".into(),
+            "-1".into(),
+            decimal("0"),
+            decimal("-1"),
+            0.0.into(),
+            json(" 0"),
+            json("-1"),
+            json(" \"01\""),
+            json("\"\\u0030\""),
+        ] {
+            for result in [
+                write("purge", Record::from([("id", wrong.clone())])),
+                write("undo", Record::from([("change", wrong.clone())])),
+                in_record("record", wrong.clone()),
+                in_record("expected", wrong.clone()),
+            ] {
+                assert_eq!(result.unwrap_err().kind(), crate::Kind::Request);
+            }
+            // The client does not know the type of another field, so the server decides.
+            let other = Record::from([("name", wrong)]);
+            assert!(write_body(&[Change::insert("a", other)], &WriteOptions::new(), false).is_ok());
+        }
+        for right in [1.into(), "1".into(), "10".into(), i64::MAX.into(), json("7"), Value::Null] {
+            assert!(write("purge", Record::from([("id", right.clone())])).is_ok());
+            assert!(in_record("record", right).is_ok());
+        }
     }
 
     #[test]

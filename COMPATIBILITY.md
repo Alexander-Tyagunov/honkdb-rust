@@ -22,18 +22,25 @@ The tests are written for this version of LobsterDB:
 | SHA-256 of the program for the tests | `48b01141a5dfc5f192bc94d3e83e5b9fb0977408311e7bf2be663444f2faa1b6` |
 | Shared cases of the API | 1.1, from the same commit |
 
-`conformance/` has an unchanged copy of these cases and of `openapi.yaml`. `tests/conformance.rs` runs 99 of the 219
+`conformance/` has an unchanged copy of these cases and of `openapi.yaml`. `tests/conformance.rs` runs 98 of the 219
 cases. It lists each of the others with the reason, in most cases because the client has no call for the route.
 
 ### From a later version of the API
 
-One rule comes from a later version of the API than the commit above, and the shared cases do not have it. In the
-answer to a write or a dry run, the id `"0"` means "no id". The server uses it for a write that is repeated with its
-idempotency key, for a new record that the token can no longer read, and for a record whose values were removed for
-ever. This client sends no idempotency key.
+These rules for ids come from a later version of the API than the commit above, and the shared cases do not have them:
 
-`WriteResult::inserted_ids`, `Defaults::id` and `RecordChange::id` have `None` for it, never 0. The other ids keep
-their order, and the write is saved all the same.
+- In `inserted_ids` of a write, `"0"` means "no id". The server uses it for a write that is repeated with its
+  idempotency key, for a new record that the token can no longer read, and for a record whose values were removed for
+  ever. `WriteResult::inserted_ids` has `None` for it. The other ids keep their places, and the write is saved all the
+  same. This client sends no idempotency key.
+- In each other place of an answer, `"0"` is not an id, and the answer is wrong. This is also so for a link.
+- An id in an answer has no zero in front, so an answer with `"01"` is wrong.
+- `defaults` can leave out a new record.
+
+A result can have 0 in a column of the type `int`, also when the column has the name `id`.
+
+The client also refuses a wrong id in a `Change` before it sends it. So the shared case "an id with a zero" does not
+run.
 
 ## Rust
 
