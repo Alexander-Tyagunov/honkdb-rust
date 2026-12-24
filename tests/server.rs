@@ -266,6 +266,7 @@ fn the_examples_work() {
         String::from_utf8(output.stdout).unwrap()
     };
     assert!(run("query").lines().count() > 1);
+    assert!(run("edit").contains("saved"));
     assert!(run("write").contains("1 new records"));
     run("files");
     assert_eq!(fs::read_to_string(server.folder.join("bill.txt")).unwrap(), "24.50 EUR\n");

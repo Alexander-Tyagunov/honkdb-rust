@@ -521,8 +521,10 @@ fn see(case: &Json, result: Result<Json, Error>) -> Seen {
         Ok(body) => return Seen { status: 200, body },
         Err(error) => error,
     };
-    let clear = [Kind::Auth, Kind::Request, Kind::Busy];
+    let clear = [Kind::Auth, Kind::Request, Kind::RecordChanged, Kind::Busy];
     assert!(clear.contains(&error.kind()), "{}: {error}", name(case));
+    let is_changed = error.code() == Some("record_changed");
+    assert_eq!(error.kind() == Kind::RecordChanged, is_changed, "{}", name(case));
     let status = error.status().unwrap_or_else(|| panic!("{}: {error}", name(case)));
     let mut shown = json!({ "code": error.code(), "message": error.server_message() });
     if let Some(hint) = error.server_hint() {
@@ -614,7 +616,8 @@ fn without_id(case: &Json, seen: &Seen) -> Seen {
     let id = in_body.or_else(|| members_of(case["path"].as_str().unwrap()).get("id").copied());
     let mut seen = seen.clone();
     if let (Some(id), Some(message)) = (id, seen.body.pointer_mut("/error/message")) {
-        let mut text = message.as_str().unwrap().to_owned();
+        // The client drops the message of `record_changed`.
+        let Some(mut text) = message.as_str().map(str::to_owned) else { return seen };
         for word in ["record", "orders"] {
             text = text.replace(&format!("{word} {id}"), &format!("{word} $id"));
         }

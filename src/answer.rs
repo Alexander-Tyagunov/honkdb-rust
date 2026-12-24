@@ -310,6 +310,48 @@ pub(crate) fn read_query(body: &[u8], request_id: Option<String>) -> Option<Quer
     (rows.len() == stats.rows).then_some(QueryResult { columns, types, rows, stats, request_id })
 }
 
+/// The fields of one record, without its id.
+pub(crate) struct Found {
+    pub types: Vec<String>,
+    pub record: Record,
+    /// The same values, each with the exact JSON of the answer.
+    pub originals: Record,
+}
+
+/// Reads the answer to a query for the id and these fields of one record. It gives `Some(None)` when there is
+/// no record.
+pub(crate) fn read_fields(body: &[u8], id: i64, fields: &[&str]) -> Option<Option<Found>> {
+    let QueryResult { columns, mut types, rows, stats, .. } = read_query(body, None)?;
+    let is_right = columns.iter().map(String::as_str).eq(["id"].iter().chain(fields).copied());
+    if !is_right || stats.truncated || rows.len() > 1 {
+        return None;
+    }
+    let Some(values) = rows.into_iter().next() else { return Some(None) };
+    let answer = json::read_answer(body, &["rows"])?;
+    let mut row = None;
+    let is_read = json::items(answer.get("rows")?, |raw| {
+        row = json::list(Some(raw), columns.len(), |raw| Some(Json::from_answer(raw)));
+        row.is_some()
+    });
+    let mut originals = row.filter(|_| is_read)?.into_iter();
+    // The answer must be about the record that was asked for.
+    if originals.next()?.as_str() != format!("\"{id}\"") {
+        return None;
+    }
+    types.remove(0);
+    let names = || fields.iter().copied();
+    Some(Some(Found {
+        types,
+        record: names().zip(values.into_iter().skip(1)).collect(),
+        originals: names().zip(originals.map(Value::Json)).collect(),
+    }))
+}
+
+/// Tells if the server compares values of this type with those of [`Change::expected`](crate::Change::expected).
+pub(crate) fn can_be_expected(name: &str) -> bool {
+    !matches!(Type::of(name), Type::File | Type::Json | Type::Other)
+}
+
 fn read_row(raw: &str, types: &[Type]) -> Option<Vec<Value>> {
     let mut row = Vec::with_capacity(types.len());
     let is_valid = json::items(raw, |raw| {

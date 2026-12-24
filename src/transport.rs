@@ -118,8 +118,7 @@ impl Transport {
 
     /// Sends a call, and sends a read again after a failure that can go away. One limit holds for all of it.
     pub fn send(&self, call: &Call<'_>) -> Result<Answer<'_>, Error> {
-        let start = Instant::now();
-        let end = start.checked_add(call.limit.min(MAX_LIMIT)).unwrap_or(start);
+        let end = end_after(call.limit);
         let mut had_wrong_answer = false;
         let mut attempt = 1;
         loop {
@@ -147,10 +146,15 @@ impl Transport {
 
     /// Many clients of one busy server must not come back at the same moment.
     fn random_delay(&self, attempt: u32) -> Duration {
+        self.random_part(FIRST_DELAY * (1 << attempt))
+    }
+
+    /// Returns a random time from 0 to `most`.
+    pub fn random_part(&self, most: Duration) -> Duration {
         let mut bytes = [0; 2];
         // Without a random number, the delay is only less good.
         let _ = self.provider.secure_random.fill(&mut bytes);
-        FIRST_DELAY * (1 << attempt) * u32::from(u16::from_le_bytes(bytes)) / u32::from(u16::MAX)
+        most * u32::from(u16::from_le_bytes(bytes)) / u32::from(u16::MAX)
     }
 
     /// Makes the value that only the answer to this request has.
@@ -328,6 +332,11 @@ fn read_request_id(head: &Head) -> Option<String> {
     head.only("lobster-request-id").filter(is_id).map(str::to_owned)
 }
 
+pub(crate) fn end_after(limit: Duration) -> Instant {
+    let start = Instant::now();
+    start.checked_add(limit.min(MAX_LIMIT)).unwrap_or(start)
+}
+
 /// Makes the error for a status from 400 on.
 fn refused(call: &Call<'_>, answer: Answer<'_>) -> Failure {
     let status = answer.head.status;
@@ -343,6 +352,9 @@ fn refused(call: &Call<'_>, answer: Answer<'_>) -> Failure {
     let mut error =
         finish(Error::new(kind_of(status), call.op, "the answer has no valid error of the API"));
     error.add_details(&answer.body);
+    if status == 409 && error.code() == Some("record_changed") {
+        error = error.record_changed();
+    }
     // Only an answer with a code tells that a write saved nothing.
     let (has_code, is_running) = (error.code().is_some(), error.code() == Some("in_progress"));
     let saved_nothing = has_code && !is_running && matches!(status, 400..=499 | 503 | 507);

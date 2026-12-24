@@ -26,6 +26,9 @@ pub enum Kind {
     Auth,
     /// The client or the server refused the input. Nothing was saved.
     Request,
+    /// The record does not have the values from [`Change::expected`](crate::Change::expected) any more.
+    /// Nothing was saved. Read the record again before you decide on a new change.
+    RecordChanged,
     /// The server has no place for the call now.
     Busy,
     /// The server failed.
@@ -45,6 +48,7 @@ impl Kind {
             Kind::Timeout => "timeout",
             Kind::Auth => "auth",
             Kind::Request => "request",
+            Kind::RecordChanged => "record changed",
             Kind::Busy => "busy",
             Kind::Server => "server",
             Kind::Protocol => "protocol",
@@ -140,6 +144,30 @@ impl Error {
         self
     }
 
+    /// Tells that a call with a write ended before its write. An error of the server says it itself.
+    pub(crate) fn nothing_saved(mut self) -> Self {
+        if self.0.code.is_empty() && matches!(self.0.kind, Kind::Connection | Kind::Timeout) {
+            self.0.reason.to_mut().push_str(", and nothing was saved");
+        }
+        self
+    }
+
+    /// Makes the error for other values than the expected ones. It keeps no text of the server, so it cannot
+    /// have a value.
+    pub(crate) fn record_changed(mut self) -> Self {
+        self.0.kind = Kind::RecordChanged;
+        (self.0.server.message, self.0.server.hint) = (None, None);
+        self
+    }
+
+    /// A query gave no record. The server has the same code for a write.
+    pub(crate) fn record_not_found(op: &'static str) -> Self {
+        let reason = "there is no such record, or the token cannot see it";
+        let mut error = Self::new(Kind::Request, op, reason);
+        error.0.code = "record_not_found".to_owned();
+        error
+    }
+
     /// Reads the error of the API. Without a code it is not one, and nothing changes.
     pub(crate) fn add_details(&mut self, body: &[u8]) {
         let Some((code, server)) = read_details(body) else { return };
@@ -172,7 +200,8 @@ impl Error {
     ///
     /// Two codes come from this crate. `"repeated_name"`: an object of the answer has a name twice, so its
     /// meaning is not clear. `"request_check_failed"`: the answer does not have the value of
-    /// `Lobster-Request-Check` that the request had.
+    /// `Lobster-Request-Check` that the request had. [`Client::edit`](crate::Client::edit) also gives
+    /// `"record_not_found"` itself, then without a status.
     pub fn code(&self) -> Option<&str> {
         Some(self.0.code.as_str()).filter(|code| !code.is_empty())
     }

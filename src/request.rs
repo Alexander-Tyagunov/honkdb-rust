@@ -221,6 +221,8 @@ impl fmt::Debug for Param {
 pub struct Change {
     op: String,
     args: Record,
+    /// A write gives this error, so that a chain of calls needs no `?`.
+    wrong: Option<&'static str>,
 }
 
 impl Change {
@@ -229,7 +231,8 @@ impl Change {
         Self::operation("insert", [("collection", collection.into()), ("record", record.into())])
     }
 
-    /// Changes the given fields of a record.
+    /// Changes the given fields of a record. It replaces their values, whatever they are now, unless you add
+    /// [`Change::expected`]. [`Client::edit`](crate::Client::edit) does both steps for you.
     pub fn update(collection: &str, id: i64, record: Record) -> Self {
         let args =
             [("collection", collection.into()), ("id", id.into()), ("record", record.into())];
@@ -241,6 +244,27 @@ impl Change {
         Self::operation("delete", [("collection", collection.into()), ("id", id.into())])
     }
 
+    /// Saves an update or a delete only when the record still has these values. Otherwise the write saves
+    /// nothing, and the error is [`Kind::RecordChanged`](crate::Kind::RecordChanged).
+    ///
+    /// Give values that you read before. The server compares only these fields, and it refuses an empty record,
+    /// a computed field, and fields with the type `file` or `json`. Do not send the same change again after
+    /// `RecordChanged`: read the record again first.
+    ///
+    /// ```
+    /// use lobsterdb::{Change, Record};
+    ///
+    /// let pay = Change::update("bills", 7, Record::from([("status", "paid".into())]))
+    ///     .expected(Record::from([("status", "sent".into())]));
+    /// ```
+    pub fn expected(mut self, values: Record) -> Self {
+        if !matches!(self.op.as_str(), "update" | "delete") {
+            self.wrong = Some("only an update or a delete can have expected values");
+        }
+        self.args.insert("expected", values);
+        self
+    }
+
     /// Takes back an earlier change.
     pub fn undo(change: i64) -> Self {
         Self::operation("undo", [("change", change.into())])
@@ -248,10 +272,13 @@ impl Change {
 
     /// Is any other operation of the server, such as `create_collection`, with its members.
     pub fn operation(op: impl Into<String>, args: impl Into<Record>) -> Self {
-        Change { op: op.into(), args: args.into() }
+        Change { op: op.into(), args: args.into(), wrong: None }
     }
 
     fn write(&self, out: &mut String) -> Result<(), Error> {
+        if let Some(reason) = self.wrong {
+            return Err(Error::refuse(reason));
+        }
         if self.op.is_empty() {
             return Err(Error::refuse("it has no operation"));
         }

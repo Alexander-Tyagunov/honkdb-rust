@@ -28,6 +28,13 @@ cases. It lists each of the others with the reason, in most cases because the cl
 The server at this commit rounds a number with many digits inside a `json` value, so the test
 `a_json_number_keeps_each_digit` does not run.
 
+### `edit` needs a later server
+
+The server at this commit does not read each float exactly. So it can answer `record_changed` although nobody changed
+the record, when a field with the type `float` is in the list of `edit` or in `Change::expected`. Nothing is overwritten
+then, but the change is not saved. Use `edit` with a server that reads floats exactly. The test
+`the_server_finds_its_own_floats_equal` shows if a server does.
+
 ### From a later version of the API
 
 These rules for ids come from a later version of the API than the commit above, and the shared cases do not have them:
@@ -64,12 +71,13 @@ the tests with a real server, the shared cases that this client can run, and the
 
 Not tested:
 
+- `edit`, `try_edit` and `Change::expected`, which are newer than this run
 - Rust 1.85
 - Linux and Windows
 
 ## Differences from the Go client
 
-The calls and the rules are the same. These parts differ:
+This part does not cover `edit` and `Change::expected` yet. The other calls and the rules are the same. These parts differ:
 
 | | Go | Rust |
 | --- | --- | --- |

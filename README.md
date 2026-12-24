@@ -30,6 +30,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+To change a record, start with [`edit`](docs/guide.md#change-a-record). It does not overwrite a change that
+somebody else makes at the same time.
+
 ## Build
 
 The build needs a C compiler, because the TLS library `aws-lc-rs` has parts in C. TLS offers a post-quantum key exchange
@@ -37,7 +40,7 @@ and uses it when the server supports it.
 
 ## Documents
 
-- [The guide](docs/guide.md): queries, values, writes, files, errors, connections
+- [The guide](docs/guide.md): queries, values, changes, files, errors, connections
 - [Compatibility](COMPATIBILITY.md): servers, versions of Rust, and what is not tested
 - [Security](SECURITY.md): how to report a problem
 - [Changes](CHANGELOG.md)

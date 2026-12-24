@@ -28,8 +28,8 @@ const BYTES: &str = "application/octet-stream";
 /// uses the same connections.
 #[derive(Clone)]
 pub struct Client {
-    transport: Arc<Transport>,
-    call: Duration,
+    pub(crate) transport: Arc<Transport>,
+    pub(crate) call: Duration,
     file: Duration,
 }
 
@@ -77,6 +77,9 @@ impl Client {
     }
 
     /// Saves all changes, or none of them. It returns when they are on the disk.
+    ///
+    /// An update without [`Change::expected`] replaces the values, also when somebody else changed them a
+    /// moment ago. [`Client::edit`] does not.
     pub fn write(&self, changes: &[Change], options: &WriteOptions) -> Result<WriteResult, Error> {
         let body = request::write_body(changes, options, false)?;
         let call = self.post("write", "/v1/write", &body);
@@ -191,7 +194,7 @@ impl Client {
 
     /// Reads the body of an answer. After a write was sent, a defect in the reader must not hide that the
     /// changes can be saved, so a panic is an error too. Only an answer that was accepted keeps its connection.
-    fn read<T>(
+    pub(crate) fn read<T>(
         &self,
         call: &Call<'_>,
         answer: Answer<'_>,
@@ -230,7 +233,7 @@ impl Client {
     }
 
     /// A write with JSON, whose answer is JSON.
-    fn post<'a>(&self, op: &'static str, path: &'a str, body: &'a str) -> Call<'a> {
+    pub(crate) fn post<'a>(&self, op: &'static str, path: &'a str, body: &'a str) -> Call<'a> {
         let body = Some(body.as_bytes());
         Call {
             method: "POST",

@@ -78,6 +78,76 @@ a JSON number.
 
 For `in $name`, give a `Vec` or `Param::list`.
 
+## Change a record
+
+`edit` is the first choice to change a record. When two programs change the same record at the same time, no change is
+lost. This needs a token with the role `write`.
+
+**This example adds 1 to the quantity of item 2.** Try it with the demo shop.
+
+```rust
+use lobsterdb::{Client, Kind, Record, Value, WriteOptions};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let db = Client::new(&std::env::var("LOBSTER_URL")?, &std::env::var("LOBSTER_TOKEN")?)?;
+    let options = WriteOptions::new().reason("one more");
+    let result = db.edit("items", 2, &["quantity"], &options, |item| {
+        // This can run up to 5 times, so it only calculates.
+        match item.get("quantity").and_then(Value::as_int) {
+            Some(quantity) => Record::from([("quantity", (quantity + 1).into())]),
+            None => Record::new(),
+        }
+    });
+    match result {
+        Ok(Some(_)) => println!("The quantity is saved."),
+        Ok(None) => println!("The item has no quantity, so nothing was written."),
+        Err(error) if error.kind() == Kind::UnknownOutcome => {
+            return Err("The change can be saved or not. Look before you try again.".into());
+        }
+        Err(error) => return Err(error.into()),
+    }
+    Ok(())
+}
+```
+
+`edit` reads the fields in the list and gives them to the function. The function returns the fields to write. The
+server saves them only when all fields from the list still have the values that were read. When one has changed,
+`edit` reads the record again and runs the function again.
+
+**The function can run up to 5 times.** So it must only calculate. It must not send mail, charge money or do another
+thing outside the database. Do that after `edit` has returned.
+
+- List each field that the function uses for its decision. A change of another field is not found.
+- The function can return only fields from the list. With `Record::new()`, nothing is written, and the result is `None`.
+- `try_edit` has a function that returns a `Result`. Its error ends the call, and nothing is written.
+- One time limit holds for the whole call with all runs, 40 s without an option. The time of the function counts, but
+  the client cannot stop the function.
+- Fields with the type `file` or `json` do not work. The server also refuses computed fields, after the function ran.
+- These names do not work: a field `id`, a field `not`, `true`, `false` or `null`, and a collection `select` or `from`.
+  Capital letters make a difference only for `id`: a field `ID` works. For such a field, use `Change::expected`.
+
+| Error | Meaning |
+| --- | --- |
+| `Kind::RecordChanged` | Somebody else changed the record in each of the 5 runs. Nothing was saved |
+| the code `record_not_found` | There is no such record, or the token cannot see it |
+| `Kind::UnknownOutcome` | The answer to the write was lost. See [Unknown outcome](#unknown-outcome) |
+| `Kind::Timeout` | When its text ends with "nothing was saved", the time was over before a write |
+
+### Your own expected values
+
+`edit` changes one record. For several changes in one write, or for a delete, read the values yourself and add them
+with `Change::expected`:
+
+```text
+Change::delete("bills", 7).expected(Record::from([("status", "draft".into())]))
+```
+
+When a record has other values now, the server saves nothing of the write. The error is `Kind::RecordChanged`, and
+`error.position()` is the number of the change, starting with 1. Read the records again and decide again. Do not send
+the same write again.
+
+Without `expected`, an update means "set this, whatever is there".
+
 ## Write
 
 All changes of one call are saved, or none. This needs a token with the role `write`.
@@ -180,6 +250,7 @@ request with its files can have at most 4 MiB.
 | `Timeout` | There was no answer in time |
 | `Auth` | The server does not accept the token, or its role does not permit the call |
 | `Request` | The client or the server refused the input. Nothing was saved |
+| `RecordChanged` | The record does not have the expected values any more. Nothing was saved |
 | `Busy` | The server has no place for the call now |
 | `Server` | The server failed |
 | `Protocol` | The answer is not a valid one of a LobsterDB server |
@@ -193,6 +264,10 @@ request with its files can have at most 4 MiB.
   [Connections and safety](#connections-and-safety) and [Compatibility](../COMPATIBILITY.md).
 
 A read gives `Protocol` with these codes, and a write that was sent gives `UnknownOutcome`.
+
+`edit` also gives the code `record_not_found` itself, when its read finds no record. Then `error.status()` is `None`.
+
+An error with the kind `RecordChanged` has no text of the server.
 
 The text of an error never has a value, the token, the address or a text of the server. `server_message()` and
 `server_hint()` have the text of the server, if it sent one. It can have data, so do not log it.
@@ -218,6 +293,9 @@ attempts:
 - after a busy server that gives a time in `Retry-After`. The client waits at most 10 s for it. `ready` does not
   wait, because "not ready" is its answer,
 - one time after an answer without the right check value, or one that belongs to another request.
+
+`edit` repeats its reads in the same way. It sends each write one time. Only after the certain answer that the record
+changed, it starts a new run with a new read. Before that, it waits a random time of at most 20, 40, 80 and 160 ms.
 
 ## Connections and safety
 
