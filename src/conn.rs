@@ -328,16 +328,20 @@ impl Pool {
     }
 }
 
-/// A place in the pool for one request. A connection that is not given back is closed.
+/// A place in the pool for one request. Its drop closes the connection, also after a panic.
 pub(crate) struct Lease<'a> {
     pool: &'a Pool,
     pub conn: Option<Conn>,
 }
 
 impl Lease<'_> {
-    /// Keeps a connection for the next call. Do this only after a complete answer to the right request.
-    pub fn give_back(self, mut conn: Conn) {
-        if self.pool.can_reuse {
+    /// Keeps the connection, if there is one, for the next call. Do this only after the client has accepted
+    /// all of the answer.
+    pub fn give_back(mut self) {
+        if !self.pool.can_reuse {
+            return;
+        }
+        if let Some(mut conn) = self.conn.take() {
             conn.since = Instant::now();
             let mut state = self.pool.lock();
             state.idle.push(conn);
@@ -349,6 +353,8 @@ impl Lease<'_> {
 
 impl Drop for Lease<'_> {
     fn drop(&mut self) {
+        // The connection ends before another call can take the place.
+        drop(self.conn.take());
         self.pool.lock().open -= 1;
         self.pool.freed.notify_one();
     }

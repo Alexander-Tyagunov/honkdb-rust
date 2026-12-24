@@ -9,7 +9,7 @@ use rustls::crypto::CryptoProvider;
 use zeroize::Zeroizing;
 
 use crate::address::{Address, Token};
-use crate::conn::{Conn, Connector, Pool};
+use crate::conn::{Conn, Connector, Lease, Pool};
 use crate::error::{Error, Kind};
 use crate::files;
 use crate::http::{Broken, Head, RequestHead};
@@ -51,11 +51,13 @@ pub(crate) struct Call<'a> {
     pub is_public: bool,
 }
 
-/// A complete answer.
-pub(crate) struct Answer {
+/// A complete answer. It holds its connection until the caller has accepted the body.
+pub(crate) struct Answer<'a> {
     pub head: Head,
     pub body: Vec<u8>,
     pub request_id: String,
+    /// Give it back after the body was accepted. Its drop closes the connection.
+    pub lease: Lease<'a>,
 }
 
 pub(crate) struct Transport {
@@ -113,7 +115,7 @@ impl Transport {
     }
 
     /// Sends a call, and sends a read again after a failure that can go away. One limit holds for all of it.
-    pub fn send(&self, call: &Call<'_>) -> Result<Answer, Error> {
+    pub fn send(&self, call: &Call<'_>) -> Result<Answer<'_>, Error> {
         let start = Instant::now();
         let end = start.checked_add(call.limit.min(MAX_LIMIT)).unwrap_or(start);
         let mut had_wrong_answer = false;
@@ -157,7 +159,12 @@ impl Transport {
     }
 
     /// Sends a call one time. After a wrong answer, it must be on a new connection.
-    fn once(&self, call: &Call<'_>, end: Instant, must_be_new: bool) -> Result<Answer, Failure> {
+    fn once(
+        &self,
+        call: &Call<'_>,
+        end: Instant,
+        must_be_new: bool,
+    ) -> Result<Answer<'_>, Failure> {
         let not_sent = |broken| {
             let Failure { error, again } = self.failure(call, Problem::Broken(broken));
             Failure { error: error.not_sent(), again }
@@ -187,13 +194,14 @@ impl Transport {
             (Ok(_), _) if is_reused && conn.has_extra() => Err(Problem::Late),
             (received, _) => received,
         };
-        let answer = received.map_err(|problem| {
+        let (head, body, request_id) = received.map_err(|problem| {
             let Failure { error, again } = self.failure(call, problem);
             Failure { error: if call.is_read { error } else { error.unknown() }, again }
         })?;
-        if is_sent && !answer.head.is_last() && !conn.has_extra() {
-            lease.give_back(conn);
+        if is_sent && !head.is_last() && !conn.has_extra() {
+            lease.conn = Some(conn);
         }
+        let answer = Answer { head, body, request_id, lease };
         if answer.head.status == 200 { Ok(answer) } else { Err(refused(call, answer)) }
     }
 
@@ -273,10 +281,14 @@ fn lost(error: &io::Error) -> (Kind, &'static str, Again) {
     }
 }
 
-/// Reads the complete answer to a request.
+/// Reads the complete answer to a request: its head, its body and its request ID.
 ///
 /// The check comes first: before it, nothing of the answer has a meaning, not even its status.
-fn receive(call: &Call<'_>, conn: &mut Conn, check: &str) -> Result<Answer, Problem> {
+fn receive(
+    call: &Call<'_>,
+    conn: &mut Conn,
+    check: &str,
+) -> Result<(Head, Vec<u8>, String), Problem> {
     let head = conn.read_head()?;
     if head.only(CHECK) != Some(check) {
         return Err(Problem::WrongCheck);
@@ -304,7 +316,7 @@ fn receive(call: &Call<'_>, conn: &mut Conn, check: &str) -> Result<Answer, Prob
     // An error with a wrong frame is no better than another answer with one.
     let length = head.length.ok_or(Problem::Refused("the answer has no length"))?;
     let body = conn.read_body(length, max)?;
-    Ok(Answer { head, body, request_id })
+    Ok((head, body, request_id))
 }
 
 /// Returns nothing for a text of another form, because it can come into a log.
@@ -315,7 +327,7 @@ fn read_request_id(head: &Head) -> String {
 }
 
 /// Makes the error for a status from 400 on.
-fn refused(call: &Call<'_>, answer: Answer) -> Failure {
+fn refused(call: &Call<'_>, answer: Answer<'_>) -> Failure {
     let status = answer.head.status;
     let finish = |error: Error| error.with_status(status, answer.request_id.clone());
     if json::has_repeated_name(&answer.body) {
@@ -332,6 +344,9 @@ fn refused(call: &Call<'_>, answer: Answer) -> Failure {
     // Only an answer with a code tells that a write saved nothing.
     let (has_code, is_running) = (error.code().is_some(), error.code() == Some("in_progress"));
     let saved_nothing = has_code && !is_running && matches!(status, 400..=499 | 503 | 507);
+    if has_code {
+        answer.lease.give_back();
+    }
     if !call.is_read && !saved_nothing {
         return Failure { error: error.unknown(), again: Again::Never };
     }

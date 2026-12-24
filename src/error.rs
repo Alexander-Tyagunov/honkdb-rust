@@ -6,9 +6,11 @@ use std::ops::Range;
 
 use crate::json;
 
-/// OPEN: name the first version of the server that sends the header, when it has one.
-const WRONG_CHECK: &str = "the answer does not have the check value of the request. This client needs a \
-    LobsterDB server that supports the header Lobster-Request-Check";
+/// Builds from before the release report 0.1.0 too, so the version of a server does not tell if it has the
+/// header. The client compares only the header.
+const WRONG_CHECK: &str = "the server did not return the header Lobster-Request-Check correctly. This client \
+    needs LobsterDB 0.1.0 or later, not a build from before that release. A proxy or a mixed-up answer can be \
+    the cause too";
 
 /// What a program can do about an [`Error`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

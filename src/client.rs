@@ -95,7 +95,6 @@ impl Client {
         let call = Call { is_read: true, ..self.post("dry run", "/v1/write", &body) };
         let answer = self.transport.send(&call)?;
         if !answer::is_dry_run(&answer.body) {
-            self.close();
             return Err(Error::wrong_answer(call.op, &answer.body).unknown());
         }
         self.read(&call, answer, answer::read_dry_run)
@@ -147,10 +146,9 @@ impl Client {
             ..self.get("download", &path)
         })?;
         let name = answer.head.only("content-disposition").and_then(files::download_name);
-        let Some(name) = name else {
-            self.close();
-            return Err(Error::protocol("download", "the answer has no valid file name"));
-        };
+        let name =
+            name.ok_or_else(|| Error::protocol("download", "the answer has no valid file name"))?;
+        answer.lease.give_back();
         Ok(File { name, content: answer.body, request_id: answer.request_id })
     }
 
@@ -168,7 +166,7 @@ impl Client {
             is_public: true,
             ..self.get("health", "/healthz")
         };
-        self.transport.send(&call).map(drop)
+        self.transport.send(&call).map(|answer| answer.lease.give_back())
     }
 
     /// Returns true when the server can answer queries. It does not send the token, and it does not repeat the
@@ -176,29 +174,33 @@ impl Client {
     pub fn ready(&self) -> Result<bool, Error> {
         let call = Call { max: MAX_STATUS, is_public: true, ..self.get("ready", "/readyz") };
         match self.transport.send(&call) {
-            Ok(_) => Ok(true),
+            Ok(answer) => {
+                answer.lease.give_back();
+                Ok(true)
+            }
             Err(error) if error.kind() == Kind::Busy => Ok(false),
             Err(error) => Err(error),
         }
     }
 
     /// Reads the body of an answer. After a write was sent, a defect in the reader must not hide that the
-    /// changes can be saved, so a panic is an error too.
+    /// changes can be saved, so a panic is an error too. Only an answer that was accepted keeps its connection.
     fn read<T>(
         &self,
         call: &Call<'_>,
-        answer: Answer,
+        answer: Answer<'_>,
         read: impl FnOnce(&[u8], String) -> Option<T>,
     ) -> Result<T, Error> {
-        let Answer { body, request_id, .. } = answer;
+        let Answer { body, request_id, lease, .. } = answer;
         let result = panic::catch_unwind(AssertUnwindSafe(|| read(&body, request_id)));
         let error = match result {
-            Ok(Some(value)) => return Ok(value),
+            Ok(Some(value)) => {
+                lease.give_back();
+                return Ok(value);
+            }
             Ok(None) => Error::wrong_answer(call.op, &body),
             Err(_) => Error::protocol(call.op, "the client failed with the answer"),
         };
-        // The connection waits already. After a wrong answer, no other call must use it.
-        self.close();
         Err(if call.is_read { error } else { error.unknown() })
     }
 
@@ -238,5 +240,54 @@ impl Client {
 impl fmt::Debug for Client {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Client")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::thread;
+
+    use super::*;
+
+    #[test]
+    fn a_refusal_or_a_panic_of_the_reader_closes_the_connection() {
+        let readers: [fn(&[u8], String) -> Option<()>; 2] =
+            [|_, _| None, |_, _| panic!("a defect in the reader")];
+        for reader in readers {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let server = thread::spawn(move || {
+                let (mut tcp, _) = listener.accept().unwrap();
+                tcp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    let mut byte = [0];
+                    tcp.read_exact(&mut byte).unwrap();
+                    head.push(byte[0]);
+                }
+                let head = String::from_utf8(head).unwrap();
+                let check = head.lines().find(|line| line.starts_with("Lobster-Request-Check: "));
+                let answer = format!(
+                    "HTTP/1.1 200 OK\r\n{}\r\nLobster-Api-Version: 1\r\nContent-Type: text/plain\r\n\
+                     Content-Length: 2\r\n\r\nok",
+                    check.unwrap()
+                );
+                tcp.write_all(answer.as_bytes()).unwrap();
+                // Fails after the limit when the connection stays open.
+                tcp.read(&mut [0]).unwrap()
+            });
+            let db = Client::new(&url, "test-only-token").unwrap();
+            let call = Call { is_read: false, ..db.get("test", "/readyz") };
+            let answer = db.transport.send(&call).unwrap();
+            let error = db.read(&call, answer, reader).unwrap_err();
+            assert_eq!(error.kind(), Kind::UnknownOutcome);
+            assert_eq!(
+                server.join().unwrap(),
+                0,
+                "the connection is closed while the client lives"
+            );
+        }
     }
 }

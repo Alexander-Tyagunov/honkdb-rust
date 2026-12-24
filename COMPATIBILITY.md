@@ -4,9 +4,13 @@
 
 The client uses version 1 of the HTTP API of LobsterDB.
 
-It needs a server that supports the header `Lobster-Request-Check`. With another server, each call fails with the
-code `request_check_failed`, and a write has an unknown outcome. The text of the error names this header. No option
-turns this off.
+It needs LobsterDB 0.1.0 or later, because the server must return the header `Lobster-Request-Check`. LobsterDB 0.1.0
+is not released yet. Builds from before the release report the version 0.1.0 too, but not all of them return the
+header. So the client does not compare versions: it checks the header of each answer.
+
+Without the right header, each call fails with the code `request_check_failed`, and a write has an unknown outcome.
+An old build is not the only possible cause: a proxy can remove the header or mix up answers. No option turns the
+check off.
 
 Tested commits of LobsterDB: none yet.
 

@@ -4,8 +4,10 @@
 mod common;
 
 use std::collections::HashSet;
+use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -233,7 +235,8 @@ fn an_answer_without_the_right_check_is_not_used() {
                 assert_eq!(error.code(), Some("request_check_failed"));
                 assert_eq!((error.status(), error.request_id()), (None, None));
                 assert_eq!(error.server_message(), "");
-                assert!(error.to_string().contains(CHECK), "{error}");
+                let text = error.to_string();
+                assert!(text.contains(CHECK) && text.contains("LobsterDB 0.1.0"), "{text}");
                 check_text(&error);
             }
         }
@@ -248,6 +251,63 @@ fn a_read_gets_the_right_answer_after_a_wrong_one() {
     });
     query(&server.client()).unwrap();
     assert_eq!((server.requests().len(), server.connections()), (2, 2));
+}
+
+#[test]
+fn a_repetition_after_a_wrong_check_does_not_take_a_waiting_connection() {
+    // The delay before the repetition is random. In most rounds, the other connection waits before its end.
+    for _ in 0..5 {
+        let is_wrong_sent = AtomicBool::new(false);
+        let server = Server::start(move |request| {
+            if request.text().contains("slow") {
+                while !is_wrong_sent.load(Ordering::SeqCst) {
+                    thread::sleep(Duration::from_millis(1));
+                }
+                // The client closes its waiting connections first. This one comes back after that.
+                return good(request).after(Duration::from_millis(50));
+            }
+            let is_first = !is_wrong_sent.swap(true, Ordering::SeqCst);
+            if is_first { good(request).without(CHECK) } else { good(request) }
+        });
+        let db = server.client();
+        thread::scope(|scope| {
+            let slow = scope.spawn(|| db.query(&Query::new("slow")).map(drop));
+            while server.requests().is_empty() {
+                thread::sleep(Duration::from_millis(1));
+            }
+            query(&db).unwrap();
+            slow.join().unwrap().unwrap();
+        });
+        assert_eq!((server.requests().len(), server.connections()), (3, 3));
+    }
+}
+
+#[test]
+fn a_malformed_answer_tells_more_than_a_failed_send() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    // Only two connections: a repeated read would take the one of the write.
+    let server = thread::spawn(move || {
+        for tcp in listener.incoming().take(2) {
+            let mut tcp = tcp.unwrap();
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                tcp.read_exact(&mut byte).unwrap();
+                head.push(byte[0]);
+            }
+            tcp.write_all(b"HTTP/1.1 200 OK\nX: 1\r\n\r\n").unwrap();
+            // The body is not read, so the end of this connection breaks the send.
+        }
+    });
+    let db = Client::new(&url, TOKEN).unwrap();
+    let text = "a".repeat(4_000_000);
+    let read = db.query(&Query::new("things").param("text", text.as_str())).map(drop).unwrap_err();
+    assert_eq!(read.kind(), Kind::Protocol);
+    let changes = [Change::insert("things", Record::from([("text", text.into())]))];
+    let write = db.write(&changes, &WriteOptions::new()).unwrap_err();
+    assert_eq!(write.kind(), Kind::UnknownOutcome);
+    server.join().unwrap();
 }
 
 #[test]
