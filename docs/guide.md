@@ -261,7 +261,7 @@ request with its files can have at most 4 MiB.
 
 - `repeated_name`: an object of the answer has a name twice, so its meaning is not clear.
 - `request_check_failed`: the server did not return the check value of the request correctly. Perhaps a proxy removed
-  it or mixed up two answers, or the server is a build from before LobsterDB 0.1.0. See
+  it or mixed up two answers, or the server is older than LobsterDB 0.2.0. See
   [Connections and safety](#connections-and-safety) and [Compatibility](../COMPATIBILITY.md).
 
 A read gives `Protocol` with these codes, and a write that was sent gives `UnknownOutcome`.

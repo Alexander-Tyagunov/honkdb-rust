@@ -238,7 +238,10 @@ fn an_answer_without_the_right_check_is_not_used() {
                 assert_eq!((error.status(), error.request_id()), (None, None));
                 assert_eq!((error.server_message(), error.server_hint()), (None, None));
                 let text = error.to_string();
-                assert!(text.contains(CHECK) && text.contains("LobsterDB 0.1.0"), "{text}");
+                assert!(
+                    text.contains(CHECK) && text.contains("LobsterDB 0.2.0 or later"),
+                    "{text}"
+                );
                 check_text(&error);
             }
         }

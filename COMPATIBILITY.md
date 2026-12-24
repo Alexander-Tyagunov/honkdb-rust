@@ -4,12 +4,12 @@
 
 The client uses version 1 of the HTTP API of LobsterDB.
 
-The server must return the header `Lobster-Request-Check`. LobsterDB 0.2.0, which is not released yet, does that. Some
-builds with the number 0.1.0 do it too, and others do not. So the client does not compare versions: it checks the
-header of each answer.
+The client needs LobsterDB 0.2.0 or later, which is not released yet. The server must return the header
+`Lobster-Request-Check`. Some test builds with the number 0.1.0 also send the header. So the client does not compare
+versions: it checks the header of each answer.
 
 Without the right header, each call fails with the code `request_check_failed`, and a write has an unknown outcome.
-An old build is not the only possible cause: a proxy can remove the header or mix up answers. No option turns the
+An old server is not the only possible cause: a proxy can remove the header or mix up answers. No option turns the
 check off.
 
 The tests are written for this version of LobsterDB. They have not run with it yet:
@@ -30,7 +30,7 @@ sends no `Idempotency-Key`.
 The server keeps whole numbers from -2^63 to 2^64 - 1 exactly. It rounds each other number to a 64-bit float. So the
 test `a_json_number_keeps_each_digit` does not run, and `a_json_number_of_64_bits_stays_the_same` does.
 
-### `edit` needs LobsterDB 0.2.0
+### Floats and `edit` with an older server
 
 An older server does not read each float exactly. So it can answer `record_changed` although nobody changed the
 record, when a field with the type `float` is in the list of `edit` or in `Change::expected`. Nothing is overwritten
@@ -75,8 +75,8 @@ these two crates.
 ## Tested
 
 On 2026-12-24, `scripts/check.sh` passed for an earlier version of this client, on macOS with an ARM processor, with
-Rust 1.88.0 and commit `53f76d83ab85d01c16a49db8d714403e9bb116c5e588160e3fbdf5682c4ffc3b` of LobsterDB. This included the
-tests with a real server, the shared cases 1.1 that this client can run, and the examples.
+Rust 1.88.0 and commit `53f76d83ab85d01c16a49db8d714403e9bb116c5e588160e3fbdf5682c4ffc3b` of LobsterDB. This included
+the tests with a real server, the shared cases 1.1 that this client can run, and the examples.
 
 Not tested:
 

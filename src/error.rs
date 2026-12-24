@@ -6,10 +6,9 @@ use std::ops::Range;
 
 use crate::json::{self, Body};
 
-/// Builds from before the release report 0.1.0 too, so the version of a server does not tell if it has the
-/// header. The client compares only the header.
+/// Some test builds with the number 0.1.0 send the header too, so the client checks the header and not the version.
 const WRONG_CHECK: &str = "the server did not return the header Lobster-Request-Check correctly. This client \
-    needs LobsterDB 0.1.0 or later, not a build from before that release. A proxy or a mixed-up answer can be \
+    needs LobsterDB 0.2.0 or later. A proxy or a mixed-up answer can be \
     the cause too";
 
 /// What a program can do about an [`Error`].
