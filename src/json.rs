@@ -1,12 +1,12 @@
 //! Reads the JSON of an answer without a loss and with limits, and writes the JSON of a request.
 //!
-//! `scan` checks the syntax. This module keeps each value as its text, because the type of a value is in
+//! `serde_json` checks the syntax. This module keeps each value as its text, because the type of a value is in
 //! another place of the answer, and a number must not become an `f64` on the way.
 
 use std::borrow::Cow;
 use std::collections::HashSet;
 
-use crate::scan::{self, Clock, Scanner};
+use crate::scan::{self, Clock, Walker};
 
 /// The server can store a value with 125 levels, and an answer has it inside its own lists and objects.
 const MAX_ANSWER_DEPTH: usize = 131;
@@ -64,7 +64,7 @@ pub(crate) struct Body {
     pub is_replayed: bool,
 }
 
-/// The JSON text of one value.
+/// The JSON text of one value. `serde_json` has accepted it, alone or as a part of an answer.
 #[derive(Clone, Copy)]
 pub(crate) struct Raw<'a> {
     pub text: &'a str,
@@ -76,69 +76,57 @@ impl<'a> Raw<'a> {
         Raw { text, clock }
     }
 
-    fn is_valid(self, max: usize, is_unique: bool) -> bool {
-        let mut scanner = Scanner::new(self.text, self.clock);
-        scanner.value(max, is_unique).and_then(|_| scanner.end()).is_some()
-    }
-
     /// Two programs can read a name that is there twice in different ways, so a check of one says nothing about
     /// what the other one saves.
     pub fn has_unique_names(self) -> bool {
-        self.is_valid(MAX_ANSWER_DEPTH, true)
+        Walker::new(self.text, self.clock).has_unique_names().is_some()
     }
 
     /// Returns nothing for a value that is not a text.
     pub fn read_text(self) -> Option<Cow<'a, str>> {
-        let mut scanner = Scanner::new(self.text, self.clock);
-        scanner.space()?;
-        let quoted = scanner.string()?;
-        scanner.end()?;
-        scan::decode(quoted, self.clock)
+        let mut walker = Walker::new(self.text, self.clock);
+        walker.space()?;
+        scan::decode(walker.string()?, self.clock)
     }
 
-    /// Gives each member of an object to `visit`. It returns false when `visit` does, and for other JSON.
+    /// Gives each member of an object to `visit`. It returns false when `visit` does, and for another value.
     pub fn members(self, mut visit: impl FnMut(Cow<'a, str>, Raw<'a>) -> bool) -> bool {
-        self.each(b'{', b'}', |scanner| {
-            let name = scan::decode(scanner.string()?, self.clock)?;
-            scanner.space()?;
-            scanner.expect(b':')?;
-            let text = scanner.value(MAX_ANSWER_DEPTH, false)?;
-            visit(name, Raw { text, ..self }).then_some(())
+        self.each(b'{', b'}', |walker| {
+            let name = scan::decode(walker.string()?, self.clock)?;
+            walker.space()?;
+            walker.expect(b':')?;
+            walker.space()?;
+            visit(name, Raw { text: walker.value()?, ..self }).then_some(())
         })
         .is_some()
     }
 
     /// Gives each item of an array to `visit`, as [`Raw::members`] does.
     pub fn items(self, mut visit: impl FnMut(Raw<'a>) -> bool) -> bool {
-        self.each(b'[', b']', |scanner| {
-            let text = scanner.value(MAX_ANSWER_DEPTH, false)?;
-            visit(Raw { text, ..self }).then_some(())
-        })
-        .is_some()
+        self.each(b'[', b']', |walker| visit(Raw { text: walker.value()?, ..self }).then_some(()))
+            .is_some()
     }
 
-    /// Reads a list between two brackets. `read` reads one part of it.
+    /// Goes through a list between two brackets. `read` reads one part of it.
     fn each(
         self,
         open: u8,
         close: u8,
-        mut read: impl FnMut(&mut Scanner<'a>) -> Option<()>,
+        mut read: impl FnMut(&mut Walker<'a>) -> Option<()>,
     ) -> Option<()> {
-        let mut scanner = Scanner::new(self.text, self.clock);
-        scanner.space()?;
-        scanner.expect(open)?;
-        scanner.space()?;
-        if scanner.here()? == close {
-            scanner.byte()?;
-            return scanner.end();
+        let mut walker = Walker::new(self.text, self.clock);
+        walker.space()?;
+        walker.expect(open)?;
+        walker.space()?;
+        if walker.here()? == close {
+            return Some(());
         }
         loop {
-            read(&mut scanner)?;
-            scanner.space()?;
-            match scanner.byte()? {
-                b',' => scanner.space()?,
-                byte if byte == close => return scanner.end(),
-                _ => return None,
+            read(&mut walker)?;
+            walker.space()?;
+            match walker.byte()? {
+                b',' => walker.space()?,
+                byte => return (byte == close).then_some(()),
             }
         }
     }
@@ -185,11 +173,11 @@ impl<'a> Object<'a> {
 
 /// Reads the body of an answer, as [`read_object`] does.
 pub(crate) fn read_answer<'a>(body: &'a Body, open: &[&str]) -> Option<Object<'a>> {
-    let raw = Raw::new(std::str::from_utf8(&body.bytes).ok()?, &body.clock);
-    if !raw.is_valid(MAX_ANSWER_DEPTH, false) {
+    let text = std::str::from_utf8(&body.bytes).ok()?;
+    if !scan::is_json(text, MAX_ANSWER_DEPTH, &body.clock) {
         return None;
     }
-    read_object(raw, open)
+    read_object(Raw::new(text, &body.clock), open)
 }
 
 /// Reads an object of the API. A name that is there twice at any level, or a known name in another form
@@ -216,9 +204,8 @@ pub(crate) fn read_object<'a>(raw: Raw<'a>, open: &[&str]) -> Option<Object<'a>>
 /// a user, so it is not a check of a good answer.
 pub(crate) fn has_repeated_name(body: &Body) -> bool {
     std::str::from_utf8(&body.bytes).is_ok_and(|text| {
-        let raw = Raw::new(text, &body.clock);
-        raw.is_valid(MAX_ANSWER_DEPTH, false)
-            && !raw.has_unique_names()
+        scan::is_json(text, MAX_ANSWER_DEPTH, &body.clock)
+            && !Raw::new(text, &body.clock).has_unique_names()
             // Without time, the second check did not see all of the text.
             && !body.clock.is_over()
     })
@@ -252,7 +239,7 @@ pub(crate) fn list<'a, T>(
 
 /// Tells if a text of the caller is JSON with at most `max` levels.
 pub(crate) fn is_valid(text: &str, max: usize) -> bool {
-    Raw::new(text, &Clock::unlimited()).is_valid(max, false)
+    scan::is_json(text, max, &Clock::unlimited())
 }
 
 /// Writes a text with its quotes.
@@ -338,7 +325,30 @@ mod tests {
         assert!(read_answer(&body, &[]).is_some());
         assert!(!has_repeated_name(&body));
         let (spent, size) = (body.clock.spent.get(), body.bytes.len());
-        assert!(spent < 6 * size, "{spent} bytes of work for an answer of {size}");
+        assert!(spent < 10 * size, "{spent} bytes of work for an answer of {size}");
+    }
+
+    #[test]
+    fn an_answer_is_one_object_in_utf_8() {
+        let is_read = |bytes: &[u8]| {
+            let clock = Clock::unlimited();
+            read_answer(&Body { bytes: bytes.to_vec(), clock, is_replayed: false }, &[]).is_some()
+        };
+        assert!(is_read(b" {\"a\":\"\xc3\xa9\"}\n"));
+        for wrong in [
+            // A byte that no text has, a text in more bytes than it needs, and one half of a character.
+            &b"{\"a\":\"\xff\"}"[..],
+            b"{\"a\":\"\xc0\xaf\"}",
+            b"{\"a\":\"\xed\xa0\x80\"}",
+            b"{\"a\":\"\xc3\"}",
+            b"\xef\xbb\xbf{}",
+            b"{}x",
+            b"{}\0",
+            b"[]",
+            b"",
+        ] {
+            assert!(!is_read(wrong), "{wrong:?}");
+        }
     }
 
     #[test]

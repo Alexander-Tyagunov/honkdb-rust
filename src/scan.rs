@@ -1,12 +1,16 @@
-//! Goes through JSON one time and without recursion, and stops when the time of the call is over.
+//! The time for the work on an answer, and the places of the values in its JSON.
 //!
-//! An answer can come from an attacker. So the work grows only with its bytes, and not with its levels, and the
-//! clock is checked also inside one long text or number.
+//! `serde_json` alone decides if a text is JSON, and it replaces the escapes. [`Walker`] only follows texts and
+//! brackets, in JSON that `serde_json` has accepted. Nothing here calls itself for a level, and the work grows
+//! only with the bytes. The clock is checked also inside one long text or number.
 
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::HashSet;
+use std::io::{self, Read};
 use std::time::Instant;
+
+use serde::de::IgnoredAny;
 
 /// The bytes between two looks at the clock.
 const STEP: usize = 64 << 10;
@@ -62,23 +66,47 @@ impl Clock {
     }
 }
 
-/// An array or an object that is open.
-enum Level<'a> {
-    List,
-    /// Has the names until now, when they must be different.
-    Object(HashSet<Cow<'a, str>>),
+/// Gives a text to `serde_json`, and an error when the time is over.
+struct Timed<'a> {
+    rest: &'a [u8],
+    clock: &'a Clock,
 }
 
-/// Reads JSON from its start. Each function returns nothing for a text that is not JSON.
-pub(crate) struct Scanner<'a> {
+impl Read for Timed<'_> {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        let count = self.rest.read(out)?;
+        self.clock.spend(count).ok_or(io::ErrorKind::TimedOut)?;
+        Ok(count)
+    }
+}
+
+/// Tells if a text is JSON with at most `max` levels. `serde_json` skips values without recursion, but the levels
+/// are counted before it all the same.
+pub(crate) fn is_json(text: &str, max: usize, clock: &Clock) -> bool {
+    let timed = Timed { rest: text.as_bytes(), clock };
+    Walker::new(text, clock).has_few_levels(max).is_some()
+        && serde_json::from_reader::<_, IgnoredAny>(timed).is_ok()
+}
+
+/// Reads a text with its quotes. It makes no copy when there is no escape.
+pub(crate) fn decode<'a>(quoted: &'a str, clock: &Clock) -> Option<Cow<'a, str>> {
+    if quoted.contains('\\') {
+        let timed = Timed { rest: quoted.as_bytes(), clock };
+        return serde_json::from_reader(timed).ok().map(Cow::Owned);
+    }
+    quoted.strip_prefix('"')?.strip_suffix('"').map(Cow::Borrowed)
+}
+
+/// Finds the parts of a text that is JSON. For another text, the parts have no meaning.
+pub(crate) struct Walker<'a> {
     text: &'a str,
     at: usize,
     clock: &'a Clock,
 }
 
-impl<'a> Scanner<'a> {
+impl<'a> Walker<'a> {
     pub fn new(text: &'a str, clock: &'a Clock) -> Self {
-        Scanner { text, at: 0, clock }
+        Walker { text, at: 0, clock }
     }
 
     /// Returns the next byte and stays before it.
@@ -97,6 +125,7 @@ impl<'a> Scanner<'a> {
         (self.byte()? == byte).then_some(())
     }
 
+    /// Goes to the next byte that is not a part, or to the end.
     fn skip(&mut self, is_part: impl Fn(u8) -> bool) -> Option<()> {
         loop {
             let rest = self.text.as_bytes().get(self.at..)?;
@@ -114,254 +143,427 @@ impl<'a> Scanner<'a> {
         self.skip(|c| matches!(c, b' ' | b'\t' | b'\n' | b'\r'))
     }
 
-    /// Succeeds when only white space is left.
-    pub fn end(&mut self) -> Option<()> {
-        self.space()?;
-        self.here().is_none().then_some(())
-    }
-
-    /// Reads a text and returns it with its quotes and escapes.
+    /// Returns a text with its quotes and escapes.
     pub fn string(&mut self) -> Option<&'a str> {
         let start = self.at;
         self.expect(b'"')?;
         loop {
-            self.skip(|c| !matches!(c, b'"' | b'\\' | 0..=0x1f))?;
-            match self.byte()? {
-                b'"' => return self.text.get(start..self.at),
-                b'\\' => self.escape()?,
-                _ => return None,
+            self.skip(|c| !matches!(c, b'"' | b'\\'))?;
+            if self.byte()? == b'"' {
+                return self.text.get(start..self.at);
             }
+            self.byte()?;
         }
     }
 
-    fn escape(&mut self) -> Option<()> {
-        match self.byte()? {
-            b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => Some(()),
-            b'u' => {
-                for _ in 0..4 {
-                    self.byte().filter(u8::is_ascii_hexdigit)?;
+    /// Goes to the next text or bracket and returns its first byte, or `None` at the end.
+    fn next_part(&mut self) -> Option<Option<u8>> {
+        self.skip(|c| !matches!(c, b'"' | b'[' | b']' | b'{' | b'}'))?;
+        Some(self.here())
+    }
+
+    /// Returns the text of a value.
+    pub fn value(&mut self) -> Option<&'a str> {
+        let start = self.at;
+        match self.here()? {
+            b'"' => return self.string(),
+            b'[' | b'{' => {
+                let mut depth = 0_usize;
+                loop {
+                    match self.next_part()?? {
+                        b'"' => {
+                            self.string()?;
+                            continue;
+                        }
+                        b'[' | b'{' => depth += 1,
+                        _ => depth = depth.checked_sub(1)?,
+                    }
+                    self.byte()?;
+                    if depth == 0 {
+                        break;
+                    }
                 }
-                Some(())
             }
-            _ => None,
+            _ => self.skip(|c| !matches!(c, b',' | b']' | b'}' | b' ' | b'\t' | b'\n' | b'\r'))?,
         }
+        self.text.get(start..self.at)
     }
 
-    fn number(&mut self) -> Option<()> {
-        if self.here() == Some(b'-') {
-            self.byte()?;
-        }
-        if self.here() == Some(b'0') {
-            self.byte()?;
-        } else {
-            self.digits()?;
-        }
-        if self.here() == Some(b'.') {
-            self.byte()?;
-            self.digits()?;
-        }
-        if matches!(self.here(), Some(b'e' | b'E')) {
-            self.byte()?;
-            if matches!(self.here(), Some(b'+' | b'-')) {
-                self.byte()?;
+    /// Also works for a text that is not JSON.
+    fn has_few_levels(mut self, max: usize) -> Option<()> {
+        let mut depth = 0_usize;
+        while let Some(part) = self.next_part()? {
+            match part {
+                b'"' => {
+                    self.string()?;
+                    continue;
+                }
+                b'[' | b'{' if depth == max => return None,
+                b'[' | b'{' => depth += 1,
+                _ => depth = depth.saturating_sub(1),
             }
-            self.digits()?;
+            self.byte()?;
         }
         Some(())
     }
 
-    fn digits(&mut self) -> Option<()> {
-        let start = self.at;
-        self.skip(|c| c.is_ascii_digit())?;
-        (self.at > start).then_some(())
-    }
-
-    fn word(&mut self) -> Option<()> {
-        let rest = self.text.get(self.at..)?;
-        let word = ["true", "false", "null"].into_iter().find(|word| rest.starts_with(*word))?;
-        self.at += word.len();
-        self.clock.spend(word.len())
-    }
-
-    /// Reads a value of any type with at most `max` levels and returns its text. With `is_unique`, no object in it
-    /// can have a name twice.
-    pub fn value(&mut self, max: usize, is_unique: bool) -> Option<&'a str> {
-        self.space()?;
-        let start = self.at;
-        let mut levels = Vec::new();
-        loop {
-            let open = self.here()?;
-            match open {
-                b'{' | b'[' => {
-                    if levels.len() == max {
+    /// Succeeds when no object at any level has a name twice.
+    pub fn has_unique_names(mut self) -> Option<()> {
+        // One set for each open array or object. Only a name has a colon after it.
+        let mut levels: Vec<HashSet<Cow<'a, str>>> = Vec::new();
+        while let Some(part) = self.next_part()? {
+            match part {
+                b'"' => {
+                    let text = self.string()?;
+                    self.space()?;
+                    if self.here() == Some(b':')
+                        && !levels.last_mut()?.insert(decode(text, self.clock)?)
+                    {
                         return None;
                     }
-                    self.byte()?;
-                    self.space()?;
-                    let close = if open == b'{' { b'}' } else { b']' };
-                    if self.here()? != close {
-                        if open == b'{' {
-                            let mut names = HashSet::new();
-                            self.name(&mut names, is_unique)?;
-                            levels.push(Level::Object(names));
-                        } else {
-                            levels.push(Level::List);
-                        }
-                        continue;
-                    }
-                    self.byte()?;
+                    continue;
                 }
-                b'"' => {
-                    self.string()?;
+                b'[' | b'{' => levels.push(HashSet::new()),
+                _ => {
+                    levels.pop();
                 }
-                b'-' | b'0'..=b'9' => self.number()?,
-                _ => self.word()?,
             }
-            // A value is complete. Close each level that ends here.
-            loop {
-                let Some(level) = levels.last_mut() else { return self.text.get(start..self.at) };
-                self.space()?;
-                let has_more = match (level, self.byte()?) {
-                    (Level::List, b',') => {
-                        self.space()?;
-                        true
-                    }
-                    (Level::Object(names), b',') => {
-                        self.space()?;
-                        self.name(names, is_unique)?;
-                        true
-                    }
-                    (Level::List, b']') | (Level::Object(_), b'}') => false,
-                    _ => return None,
-                };
-                if has_more {
-                    break;
-                }
-                levels.pop();
-            }
+            self.byte()?;
         }
+        Some(())
     }
-
-    /// Reads a name and the colon, up to the value.
-    fn name(&mut self, names: &mut HashSet<Cow<'a, str>>, is_unique: bool) -> Option<()> {
-        let name = self.string()?;
-        if is_unique && !names.insert(decode(name, self.clock)?) {
-            return None;
-        }
-        self.space()?;
-        self.expect(b':')?;
-        self.space()
-    }
-}
-
-/// Replaces the escapes of a text from [`Scanner::string`]. It makes no copy when there is none.
-pub(crate) fn decode<'a>(quoted: &'a str, clock: &Clock) -> Option<Cow<'a, str>> {
-    let mut rest = quoted.strip_prefix('"')?.strip_suffix('"')?;
-    if !rest.contains('\\') {
-        return Some(Cow::Borrowed(rest));
-    }
-    let mut text = String::new();
-    while let Some((before, after)) = rest.split_once('\\') {
-        clock.spend(before.len() + 1)?;
-        text.push_str(before);
-        let (c, after) = read_escape(after)?;
-        text.push(c);
-        rest = after;
-    }
-    text.push_str(rest);
-    Some(Cow::Owned(text))
-}
-
-/// Returns the character after a backslash, and the text after it.
-fn read_escape(text: &str) -> Option<(char, &str)> {
-    let kind = text.chars().next()?;
-    let rest = text.get(kind.len_utf8()..)?;
-    let c = match kind {
-        '"' | '\\' | '/' => kind,
-        'b' => '\u{8}',
-        'f' => '\u{c}',
-        'n' => '\n',
-        'r' => '\r',
-        't' => '\t',
-        'u' => return read_code(rest),
-        _ => return None,
-    };
-    Some((c, rest))
-}
-
-/// Reads four digits, or two times four for a character that needs both. One half alone is not a character.
-fn read_code(text: &str) -> Option<(char, &str)> {
-    let four = |text: &str| u16::from_str_radix(text.get(..4)?, 16).ok();
-    let (first, rest) = (four(text)?, text.get(4..)?);
-    if let Some(c) = char::from_u32(first.into()) {
-        return Some((c, rest));
-    }
-    let rest = rest.strip_prefix("\\u")?;
-    let c = char::decode_utf16([first, four(rest)?]).next()?.ok()?;
-    Some((c, rest.get(4..)?))
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fmt;
+    use std::hash::{BuildHasher, RandomState};
     use std::time::Duration;
 
+    use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
     use serde_json::value::RawValue;
 
     use super::*;
+    use crate::json::Raw;
 
-    fn is_json(text: &str, max: usize, is_unique: bool) -> bool {
-        let clock = Clock::unlimited();
-        let mut scanner = Scanner::new(text, &clock);
-        scanner.value(max, is_unique).and_then(|_| scanner.end()).is_some()
-    }
+    /// The members of an object, also with a name twice, as `serde_json` finds them.
+    struct Pairs<'a>(Vec<(String, &'a RawValue)>);
 
-    fn read(text: &str) -> Option<String> {
-        let clock = Clock::unlimited();
-        let mut scanner = Scanner::new(text, &clock);
-        let quoted = scanner.string()?;
-        scanner.end()?;
-        decode(quoted, &clock).map(Cow::into_owned)
-    }
+    impl<'de> Deserialize<'de> for Pairs<'de> {
+        fn deserialize<D: Deserializer<'de>>(reader: D) -> Result<Self, D::Error> {
+            struct Members;
+            impl<'de> Visitor<'de> for Members {
+                type Value = Pairs<'de>;
 
-    /// `serde_json` is another reader of the same rules.
-    #[test]
-    fn it_accepts_the_same_texts_as_serde_json() {
-        const PARTS: &[&str] = &[
-            "", "{", "}", "[", "]", ",", ":", "\"", "\\", "\\u", "\\n", "d83d", "de00", "00e9",
-            "0", "1", "9", "-", "+", ".", "e", "E", " ", "\n", "\t", "\u{1}", "\u{7f}", "é", "😀",
-            "\"a\"", "\"a\":", "true", "false", "null", "tru", "/",
-        ];
-        const SEEDS: &[&str] = &[
-            r#"{"a":[1,-0.5e+10,{"b":null,"c":[]}],"d":{},"e":"x\"\\\/\b\f\n\r\t"}"#,
-            r#" [ true , false , null , "\u00e9\ud83d\ude00" , 0 , 10E-2 ] "#,
-            r#""\ud83d\ude00é""#,
-            "-12.5e3",
-        ];
-        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
-        let mut next = |below: usize| {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            (state % below as u64) as usize
-        };
-        let (mut good, mut bad) = (0, 0);
-        for round in 0..40_000 {
-            let mut text = SEEDS[round % SEEDS.len()].to_owned();
-            for _ in 0..next(4) {
-                let mut ends = [next(text.len() + 1), next(text.len() + 1)];
-                ends.sort_unstable();
-                let end = ends[1].min(ends[0] + next(4));
-                if text.is_char_boundary(ends[0]) && text.is_char_boundary(end) {
-                    text.replace_range(ends[0]..end, PARTS[next(PARTS.len())]);
+                fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    f.write_str("an object")
+                }
+
+                fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Pairs<'de>, A::Error> {
+                    let mut all = Vec::new();
+                    while let Some(member) = map.next_entry()? {
+                        all.push(member);
+                    }
+                    Ok(Pairs(all))
                 }
             }
-            let is_right = serde_json::from_str::<&RawValue>(&text).is_ok();
-            assert_eq!(is_json(&text, 128, false), is_right, "{text:?}");
-            let text = text.trim();
-            assert_eq!(read(text), serde_json::from_str::<String>(text).ok(), "{text:?}");
-            if is_right { good += 1 } else { bad += 1 }
+            reader.deserialize_map(Members)
         }
-        assert!(good > 1000 && bad > 1000, "{good} {bad}");
+    }
+
+    /// Makes changes from a seed, so that a failure can be repeated.
+    struct Random(u64);
+
+    impl Random {
+        fn below(&mut self, end: usize) -> usize {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut x = self.0;
+            x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            ((x ^ (x >> 31)) % end as u64) as usize
+        }
+
+        fn pick<'a>(&mut self, all: &[&'a str]) -> &'a str {
+            all[self.below(all.len())]
+        }
+
+        fn space(&mut self, out: &mut String) {
+            out.push_str(self.pick(&["", "", "", "", " ", "\n", "\t\r"]));
+        }
+
+        fn text(&mut self, out: &mut String) {
+            const PARTS: &[&str] = &[
+                "a",
+                "a",
+                "b",
+                "é",
+                "😀",
+                "\u{7f}",
+                "\\\"",
+                "\\\\",
+                "\\/",
+                "\\n",
+                "\\u0061",
+                "\\u00E9",
+                "\\ud83d\\ude00",
+                "[",
+                "]",
+                "{",
+                "}",
+                ":",
+                ",",
+                "\\u0000",
+                "\\ud800",
+            ];
+            out.push('"');
+            for _ in 0..self.below(4) {
+                out.push_str(self.pick(PARTS));
+            }
+            out.push('"');
+        }
+
+        fn value(&mut self, depth: usize, out: &mut String) {
+            const PLAIN: &[&str] = &[
+                "0",
+                "-0",
+                "7",
+                "-12.50",
+                "1e999",
+                "1E-9",
+                "0.1e+1",
+                "123456789012345678901234567890",
+                "true",
+                "false",
+                "null",
+            ];
+            let kind = self.below(if depth == 0 { 2 } else { 5 });
+            match kind {
+                0 => out.push_str(self.pick(PLAIN)),
+                1 => self.text(out),
+                _ => {
+                    let is_object = kind == 4;
+                    out.push(if is_object { '{' } else { '[' });
+                    self.space(out);
+                    for index in 0..self.below(5) {
+                        if index > 0 {
+                            out.push(',');
+                            self.space(out);
+                        }
+                        if is_object {
+                            self.text(out);
+                            self.space(out);
+                            out.push(':');
+                            self.space(out);
+                        }
+                        self.value(depth - 1, out);
+                        self.space(out);
+                    }
+                    out.push(if is_object { '}' } else { ']' });
+                }
+            }
+        }
+    }
+
+    fn raw(bytes: &[u8]) -> Option<&RawValue> {
+        serde_json::from_slice(bytes).ok()
+    }
+
+    fn is_good(text: &str, max: usize) -> bool {
+        is_json(text, max, &Clock::unlimited())
+    }
+
+    fn has_unique_names(text: &str) -> bool {
+        Walker::new(text, &Clock::unlimited()).has_unique_names().is_some()
+    }
+
+    fn read(quoted: &str) -> Option<String> {
+        Raw::new(quoted, &Clock::unlimited()).read_text().map(Cow::into_owned)
+    }
+
+    /// The same as [`Walker::has_unique_names`], with `serde_json` for each level.
+    fn is_unique(text: &str) -> bool {
+        if text.starts_with('{') {
+            let Ok(Pairs(all)) = serde_json::from_str(text) else { return false };
+            let mut names = HashSet::new();
+            all.into_iter().all(|(name, value)| names.insert(name) && is_unique(value.get()))
+        } else if text.starts_with('[') {
+            let all: Vec<&RawValue> = serde_json::from_str(text).unwrap();
+            all.into_iter().all(|value| is_unique(value.get()))
+        } else {
+            true
+        }
+    }
+
+    /// Both must accept the same bytes and find the same parts. The client refuses two more things on purpose:
+    /// too many levels, which these texts do not have, and a name that is there twice.
+    fn compare(bytes: &[u8], seed: u64) -> bool {
+        let shown = || format!("seed {seed}: {:?}", String::from_utf8_lossy(bytes));
+        let expected = raw(bytes);
+        let text = std::str::from_utf8(bytes).ok().filter(|text| is_good(text, 131));
+        assert_eq!(text.is_some(), expected.is_some(), "{}", shown());
+        let (Some(text), Some(expected)) = (text, expected) else { return false };
+
+        let clock = Clock::unlimited();
+        let whole = Raw::new(text, &clock);
+        assert_eq!(has_unique_names(text), is_unique(expected.get()), "{}", shown());
+        let mut items = Vec::new();
+        let is_list = whole.items(|item| {
+            items.push(item.text);
+            true
+        });
+        let list: Option<Vec<&RawValue>> = serde_json::from_str(text).ok();
+        assert_eq!(is_list, list.is_some(), "{}", shown());
+        if let Some(list) = list {
+            assert!(list.iter().map(|item| item.get()).eq(items), "{}", shown());
+        }
+        let mut members = Vec::new();
+        let is_object = whole.members(|name, value| {
+            members.push((name.into_owned(), value.text));
+            true
+        });
+        let pairs = serde_json::from_str::<Pairs<'_>>(text).ok();
+        assert_eq!(is_object, pairs.is_some(), "{}", shown());
+        if let Some(Pairs(pairs)) = pairs {
+            let pairs = pairs.into_iter().map(|(name, value)| (name, value.get()));
+            assert!(pairs.eq(members), "{}", shown());
+        }
+        assert_eq!(read(text), serde_json::from_str::<String>(text).ok(), "{}", shown());
+        true
+    }
+
+    #[test]
+    fn it_accepts_the_same_texts_as_serde_json() {
+        // The second seed is new in each run. The text of a failure has it.
+        for seed in [1, RandomState::new().hash_one(1)] {
+            let mut random = Random(seed);
+            let (mut good, mut bad) = (0, 0);
+            for _ in 0..1000 {
+                let mut text = String::new();
+                random.space(&mut text);
+                random.value(4, &mut text);
+                random.space(&mut text);
+                assert!(compare(text.as_bytes(), seed), "seed {seed}: {text:?}");
+                let bytes = text.as_bytes();
+                // Long texts would only cost time here.
+                let ends = if bytes.len() <= 300 { bytes.len() } else { 0 };
+                for end in 0..ends {
+                    let is_good = compare(&bytes[..end], seed);
+                    if is_good { good += 1 } else { bad += 1 }
+                }
+                for _ in 0..20 {
+                    let mut bytes = bytes.to_vec();
+                    for _ in 0..=random.below(3) {
+                        const BYTES: &[u8] =
+                            b"{}[]:,\"\\u0019-+.eE tfn/\0\n\x1f\x7f\x80\xc3\xed\xff";
+                        let at = random.below(bytes.len() + 1);
+                        let byte = BYTES[random.below(BYTES.len())];
+                        match random.below(3) {
+                            0 => bytes.insert(at, byte),
+                            _ if at == bytes.len() => {}
+                            1 => bytes[at] = byte,
+                            _ => {
+                                bytes.remove(at);
+                            }
+                        }
+                    }
+                    let is_good = compare(&bytes, seed);
+                    if is_good { good += 1 } else { bad += 1 }
+                }
+            }
+            assert!(good > 1000 && bad > 1000, "seed {seed}: {good} good and {bad} bad texts");
+        }
+    }
+
+    /// These are the special cases of RFC 8259.
+    #[test]
+    fn it_follows_the_standard() {
+        let good = [
+            "0",
+            "-0",
+            "-0.0",
+            "0e0",
+            "1E+01",
+            "1e-9",
+            "-1.50",
+            "1e999",
+            "\"\"",
+            "\"\u{7f}\u{2028}\"",
+            r#""\u0000""#,
+            // One half of a character is JSON, but it is not a text.
+            r#""\ud800""#,
+            r#""\udc00""#,
+            r#""\ud800\u0041""#,
+            r#""\ud800\ud800""#,
+            " \t\r\n1 \t\r\n",
+        ];
+        let bad = [
+            "",
+            " ",
+            "00",
+            "01",
+            "-01",
+            "-",
+            "+1",
+            ".5",
+            "1.",
+            "1.e1",
+            "1e",
+            "1e+",
+            "1e1.5",
+            "0x1",
+            "NaN",
+            "Infinity",
+            "True",
+            "nul",
+            "nulls",
+            "\"",
+            "'a'",
+            "\"\t\"",
+            "\"\n\"",
+            "\"\0\"",
+            "\"\u{1f}\"",
+            r#""\x""#,
+            r#""\u12""#,
+            r#""\u+123""#,
+            r#""\U0041""#,
+            "\u{feff}1",
+            "1\u{feff}",
+            "\u{a0}1",
+            "\u{b}1",
+            "\u{c}1",
+            "1 2",
+            "1,",
+            "{} {}",
+            "[1,]",
+            "[,1]",
+            "[1 2]",
+            "[",
+            "]",
+            "[}",
+            "{\"a\":1,}",
+            "{\"a\"}",
+            "{\"a\":}",
+            "{a:1}",
+            "{1:1}",
+            "{,}",
+            "// a\n1",
+            "1/**/",
+        ];
+        for (texts, expected) in [(&good[..], true), (&bad[..], false)] {
+            for text in texts {
+                assert_eq!(compare(text.as_bytes(), 0), expected, "{text:?}");
+            }
+        }
+        // A byte that no text has, a text in more bytes than it needs, and one half of a character.
+        for wrong in [&b"\"\xff\""[..], b"\"\xc0\xaf\"", b"\"\xed\xa0\x80\"", b"\"\xc3\""] {
+            assert!(!compare(wrong, 0), "{wrong:?}");
+        }
+        for text in
+            [r#""\ud800""#, r#""\udc00""#, r#""\ud800\u0041""#, r#""\ud800x""#, r#""\ude00\ud83d""#]
+        {
+            assert_eq!(read(text), None, "{text}");
+        }
+        assert_eq!(read(r#""\ud83d\uDE00\u0000""#).as_deref(), Some("\u{1f600}\0"));
     }
 
     #[test]
@@ -370,24 +572,24 @@ mod tests {
         let objects = |count: usize| "{\"a\":".repeat(count) + "1" + &"}".repeat(count);
         for max in [1, 64, 131] {
             for text in [lists(max), objects(max)] {
-                assert!(is_json(&text, max, true), "{max}");
+                assert!(is_good(&text, max) && has_unique_names(&text), "{max}");
             }
             for text in [lists(max + 1), objects(max + 1)] {
-                assert!(!is_json(&text, max, true), "{max}");
+                assert!(!is_good(&text, max) && raw(text.as_bytes()).is_some(), "{max}");
             }
         }
         // Levels beside each other do not count, and neither do those in a text.
-        assert!(is_json(r#"[[1],[2],{"a":"[[[["}]"#, 2, true));
+        assert!(is_good(r#"[[1],[2],{"a":"[[[["},"\"[[["]"#, 2));
     }
 
     #[test]
     fn it_finds_a_name_that_is_there_twice() {
         for text in
-            [r#"{"a":1,"a":2}"#, r#"{"a":1,"\u0061":2}"#, r#"[{"b":{"a":1,"c":{"a":2},"a":3}}]"#]
+            [r#"{"a":1,"a":2}"#, r#"{"a":1,"\u0061" :2}"#, r#"[{"b":{"a":1,"c":{"a":2},"a":3}}]"#]
         {
-            assert!(is_json(text, 9, false) && !is_json(text, 9, true), "{text}");
+            assert!(is_good(text, 9) && !has_unique_names(text), "{text}");
         }
-        assert!(is_json(r#"{"a":{"a":[{"a":1},{"a":1}]},"A":1}"#, 9, true));
+        assert!(has_unique_names(r#"{"a":{"a":[{"a":1},{"a":1},"a","a"]},"A":"a"}"#));
     }
 
     #[test]
@@ -395,9 +597,26 @@ mod tests {
         let long = 4 * STEP;
         let digits = "1".repeat(long);
         let names: String = (0..STEP).map(|n| format!("\"{n}\":1,")).collect();
+        let (letters, escapes) =
+            (format!("\"{}\"", "a".repeat(long)), format!("\"{}\"", "\\n".repeat(long)));
+        let json = |text: &str, clock: &Clock| is_json(text, 131, clock);
+        let parser = |text: &str, clock: &Clock| {
+            let timed = Timed { rest: text.as_bytes(), clock };
+            serde_json::from_reader::<_, IgnoredAny>(timed).is_ok()
+        };
+        let names_of =
+            |text: &str, clock: &Clock| Walker::new(text, clock).has_unique_names().is_some();
+        let value = |text: &str, clock: &Clock| {
+            let mut walker = Walker::new(text, clock);
+            walker.space().and_then(|()| walker.value()).is_some()
+        };
+        let text = |text: &str, clock: &Clock| decode(text, clock).is_some();
+        type Work<'a> = &'a dyn Fn(&str, &Clock) -> bool;
+        let all: [Work<'_>; 4] = [&json, &parser, &names_of, &value];
+        let mut jobs = vec![(escapes.clone(), &text as Work<'_>)];
         for text in [
-            format!("\"{}\"", "a".repeat(long)),
-            format!("\"{}\"", "\\n".repeat(long)),
+            letters,
+            escapes,
             digits.clone(),
             format!("1.{digits}"),
             format!("1e{digits}"),
@@ -406,17 +625,17 @@ mod tests {
             format!("[{}[]]", "[],".repeat(long)),
             format!("{{{names}\"a\":1}}"),
         ] {
+            jobs.extend(all.map(|work| (text.clone(), work)));
+        }
+        for (index, (text, work)) in jobs.iter().enumerate() {
             let clock = Clock::until(Instant::now());
-            let mut scanner = Scanner::new(&text, &clock);
-            assert!(scanner.value(131, true).is_none() && clock.is_over());
-            assert!(scanner.at <= 2 * STEP, "it stopped only after {} bytes", scanner.at);
+            assert!(!work(text, &clock) && clock.is_over(), "{index}");
+            let spent = clock.spent.get();
+            assert!(spent <= 2 * STEP, "{index}: it stopped only after {spent} bytes");
             assert!(clock.spend(0).is_none(), "the time stays over");
 
             let clock = Clock::until(Instant::now() + Duration::from_secs(600));
-            assert!(Scanner::new(&text, &clock).value(131, true).is_some() && !clock.is_over());
+            assert!(work(text, &clock) && !clock.is_over(), "{index}");
         }
-        let clock = Clock::until(Instant::now());
-        assert!(decode(&format!("\"{}\"", "\\n".repeat(long)), &clock).is_none());
-        assert!(clock.is_over());
     }
 }
