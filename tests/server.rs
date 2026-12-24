@@ -68,7 +68,7 @@ fn all_calls_work() {
     let dry = db.dry_run(&insert, &none).unwrap();
     assert_eq!((dry.records.len(), dry.records[0].before.record.is_none()), (1, true));
     let saved = db.write(&insert, &WriteOptions::new().reason("test")).unwrap();
-    assert_eq!(saved.inserted_ids, [1]);
+    assert_eq!(saved.inserted_ids, [Some(1)]);
     let fields = "name, price, n, day, at, meet, more, weight, ok";
     let query = Query::new(format!("products | select {fields}")).max_rows(5).zone("Europe/Berlin");
     assert!(db.query(&query).unwrap().records().unwrap() == [record.clone()]);
@@ -201,7 +201,8 @@ fn many_threads_can_use_one_client() {
                 let insert = Change::insert("products", Record::from([("n", n.into())]));
                 let saved = db.write(&[insert], &WriteOptions::new()).unwrap();
                 let query = Query::new("products | where id = $id | select n");
-                let result = db.query(&query.param("id", saved.inserted_ids[0])).unwrap();
+                let id = saved.inserted_ids[0].unwrap();
+                let result = db.query(&query.param("id", id)).unwrap();
                 assert_eq!(result.rows, [[Value::Int(n)]]);
             });
         }

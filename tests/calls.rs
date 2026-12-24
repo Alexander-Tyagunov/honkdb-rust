@@ -263,11 +263,59 @@ fn a_write_gives_the_defaults_of_the_server() {
         r#""defaults":[{"collection":"things","id":"9","record":{"price":"0.30"}}]}"#,
     );
     let result = Server::with_json(text).client().write(&insert(), &WriteOptions::new()).unwrap();
-    assert_eq!((result.inserted_ids.as_slice(), result.change), ([9].as_slice(), Some(3)));
+    assert_eq!((result.inserted_ids.as_slice(), result.change), ([Some(9)].as_slice(), Some(3)));
+    assert_eq!(result.defaults[0].id, Some(9));
     assert!(result.are_defaults_cut);
     assert_eq!(result.triggers.unwrap().as_str(), r#"[{"n":1.10}]"#);
     let price = result.defaults[0].record.get("price");
     assert_eq!(price, Some(&Value::Decimal("0.3".parse().unwrap())));
+}
+
+#[test]
+fn the_id_0_means_that_a_new_record_has_no_id() {
+    let three = [insert(), insert(), insert()].concat();
+    let write = concat!(
+        r#"{"committed":true,"inserted_ids":["7","0","9"],"change":3,"defaults":["#,
+        r#"{"collection":"things","id":"0","record":{}},{"collection":"things","id":"9","record":{}}]}"#,
+    );
+    let saved = Server::with_json(write).client().write(&three, &WriteOptions::new()).unwrap();
+    assert_eq!(saved.inserted_ids, [Some(7), None, Some(9)]);
+    let ids: Vec<_> = saved.defaults.iter().map(|defaults| defaults.id).collect();
+    assert_eq!(ids, [None, Some(9)]);
+
+    let dry = concat!(
+        r#"{"dry_run":true,"records":[{"collection":"a","id":"7"},{"collection":"b","id":"0"},"#,
+        r#"{"collection":"c","id":"9"}],"more":0}"#,
+    );
+    let result = Server::with_json(dry).client().dry_run(&three, &WriteOptions::new()).unwrap();
+    let ids: Vec<_> =
+        result.records.iter().map(|record| (record.collection.as_str(), record.id)).collect();
+    assert_eq!(ids, [("a", Some(7)), ("b", None), ("c", Some(9))]);
+
+    for wrong in [r#""00""#, r#""-0""#, r#""-1""#, r#""""#, r#"" 0""#, "0"] {
+        // The first "0" is the one of the new records, and the last one is that of the defaults.
+        let (start, end) = write.rsplit_once(r#""0""#).unwrap();
+        for text in [write.replacen(r#""0""#, wrong, 1), format!("{start}{wrong}{end}")] {
+            assert_ne!(text, write);
+            let server = Server::with_json(text);
+            let error = server.client().write(&three, &WriteOptions::new()).unwrap_err();
+            // The answer is wrong, but the write was sent.
+            assert_eq!(error.kind(), Kind::UnknownOutcome, "{wrong}");
+        }
+        let text = dry.replacen(r#""0""#, wrong, 1);
+        let error =
+            Server::with_json(text).client().dry_run(&three, &WriteOptions::new()).unwrap_err();
+        assert_eq!(error.kind(), Kind::Protocol, "{wrong}");
+    }
+
+    // In the history, "0" has no meaning.
+    let history = concat!(
+        r#"{"change":4,"at":"2026-01-02T03:04:05Z","records":1,"more":0,"#,
+        r#""states":[{"collection":"things","id":"0"}]}"#,
+    );
+    let part = HistoryRequest { change: Some(4), ..Default::default() };
+    let error = Server::with_json(history).client().history(&part).unwrap_err();
+    assert_eq!(error.kind(), Kind::Protocol);
 }
 
 #[test]

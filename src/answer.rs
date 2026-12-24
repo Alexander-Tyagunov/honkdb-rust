@@ -86,8 +86,9 @@ impl fmt::Debug for Stats {
 #[derive(Clone, PartialEq)]
 #[non_exhaustive]
 pub struct WriteResult {
-    /// The ids of the new records, in the order of the changes.
-    pub inserted_ids: Vec<i64>,
+    /// The ids of the new records, in the order of the changes. One is `None` when the server gives no id for
+    /// that record, for example because the token cannot read it. The record is saved all the same.
+    pub inserted_ids: Vec<Option<i64>>,
     /// The number in the history. It is `None` when the database keeps none, when nothing changed, and for a
     /// token with a role of the database.
     pub change: Option<i64>,
@@ -114,8 +115,8 @@ impl fmt::Debug for WriteResult {
 pub struct Defaults {
     /// The name of the collection.
     pub collection: String,
-    /// The id of the record.
-    pub id: i64,
+    /// The id of the record. It is `None` in the same cases as in [`WriteResult::inserted_ids`].
+    pub id: Option<i64>,
     /// Only the fields that the server added.
     pub record: Record,
 }
@@ -173,7 +174,7 @@ pub struct RecordChange {
     /// The name of the collection.
     pub collection: String,
     /// The id of the record. A dry run does not have it for a new record when the token has a role of the
-    /// database, because it would tell how many records there are.
+    /// database, because it would tell how many records there are. The history always has it.
     pub id: Option<i64>,
     /// The record before the change.
     pub before: State,
@@ -190,7 +191,7 @@ impl fmt::Debug for RecordChange {
 
 /// Selects a part of the history. The default gives the last changes.
 ///
-/// `None` means "not set". The client sends each other value, also 0, and the server refuses a wrong one.
+/// `None` means "not set". The client refuses a negative number. It sends 0, and the server decides about it.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct HistoryRequest {
     /// Selects the changes of one record, together with `id`.
@@ -336,7 +337,7 @@ pub(crate) fn read_write(
         None => true,
     };
     Some(WriteResult {
-        inserted_ids: json::list(answer.get("inserted_ids"), changes, read_id)?,
+        inserted_ids: json::list(answer.get("inserted_ids"), changes, read_write_id)?,
         change: answer.optional("change", Object::count)?,
         defaults,
         are_defaults_cut: !is_complete,
@@ -379,6 +380,7 @@ pub(crate) fn read_history(
         let changes = json::list(answer.get("changes"), MAX_ENTRIES, entry)?;
         return Some(History { changes, records: Vec::new(), more, request_id });
     }
+    // Here each record has an id, and "0" is not one.
     let states = json::list(answer.get("states"), MAX_ENTRIES, |raw| {
         records.change(raw).filter(|change| change.id.is_some())
     })?;
@@ -474,6 +476,11 @@ fn read_id(raw: &str) -> Option<i64> {
     read_int(raw).filter(|id| *id > 0)
 }
 
+/// Reads the id of a record in the answer to a write or a dry run. There, `"0"` means "no id".
+fn read_write_id(raw: &str) -> Option<Option<i64>> {
+    if json::read_text(raw)? == "0" { Some(None) } else { read_id(raw).map(Some) }
+}
+
 fn read_file(raw: &str) -> Option<FileInfo> {
     let file = json::read_object(raw, &[])?;
     let info = FileInfo {
@@ -539,7 +546,7 @@ impl RecordReader {
         let read = json::read_object(raw, STATES)?;
         let collection = read.text("collection").filter(|name| !name.is_empty())?;
         let id = match read.get("id") {
-            Some(raw) => Some(read_id(raw)?),
+            Some(raw) => read_write_id(raw)?,
             None => None,
         };
         let before = self.state(&collection, read.get("before"))?;
@@ -551,7 +558,7 @@ impl RecordReader {
         let read = json::read_object(raw, &["record"])?;
         let collection = read.text("collection").filter(|name| !name.is_empty())?;
         let record = self.record(&collection, read.get("record")?)?;
-        Some(Defaults { id: read_id(read.get("id")?)?, collection, record })
+        Some(Defaults { id: read_write_id(read.get("id")?)?, collection, record })
     }
 
     /// Reads a change of the history. `collection` is that of the request for one record.

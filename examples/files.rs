@@ -18,7 +18,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let bill = Record::from([("title", "Bill of March".into()), ("scan", march.into())]);
     let changes = [documents, Change::insert("documents", bill)];
     let saved = db.write(&changes, &WriteOptions::new())?;
-    let id = *saved.inserted_ids.first().ok_or("there is no new record")?;
+    let id = saved.inserted_ids.first().copied().flatten().ok_or("the server gave no id")?;
 
     let file = db.download_file(&FilePlace::new("documents", id, "scan"))?;
     // The path is ours, not the name of the file. create_new does not replace a file that exists.

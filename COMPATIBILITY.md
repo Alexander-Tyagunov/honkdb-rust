@@ -12,7 +12,7 @@ Without the right header, each call fails with the code `request_check_failed`, 
 An old build is not the only possible cause: a proxy can remove the header or mix up answers. No option turns the
 check off.
 
-Tested commits of LobsterDB: none yet.
+Tested commits of LobsterDB: none yet. The tests have not run yet.
 
 The tests are written for this version of LobsterDB:
 
@@ -24,6 +24,16 @@ The tests are written for this version of LobsterDB:
 
 `conformance/` has an unchanged copy of these cases and of `openapi.yaml`. `tests/conformance.rs` runs 99 of the 219
 cases. It lists each of the others with the reason, in most cases because the client has no call for the route.
+
+### From a later version of the API
+
+One rule comes from a later version of the API than the commit above, and the shared cases do not have it. In the
+answer to a write or a dry run, the id `"0"` means "no id". The server uses it for a write that is repeated with its
+idempotency key, for a new record that the token can no longer read, and for a record whose values were removed for
+ever. This client sends no idempotency key.
+
+`WriteResult::inserted_ids`, `Defaults::id` and `RecordChange::id` have `None` for it, never 0. The other ids keep
+their order, and the write is saved all the same.
 
 ## Rust
 
@@ -70,7 +80,8 @@ with the limit 0. Go does not send them:
 | `HistoryRequest.Limit` | `HistoryRequest::limit` | the limit of the server |
 | `NewFile.Type` | `NewFile::media_type` | the server takes the type from the name |
 
-`upload_file` sends the media type as a header, so there the client itself refuses an empty one.
+`upload_file` sends the media type as a header, so there the client itself refuses an empty one. It also refuses a
+negative number in `HistoryRequest`.
 
 In an answer, Rust gives `None` for a part that the server left out. Go gives 0 or an empty text:
 

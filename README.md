@@ -39,10 +39,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## Tests
 
-`scripts/check.sh` runs all checks. It needs the path of the program `lobster`, and it installs and loads
-nothing:
+`scripts/check.sh` runs all checks. It needs Rust 1.88 or later and the path of the program `lobster`. It loads
+nothing from the network, so get the crates first:
 
 ```bash
+cargo fetch --locked
 scripts/check.sh ../LobsterDB/target/release/lobster
 ```
 

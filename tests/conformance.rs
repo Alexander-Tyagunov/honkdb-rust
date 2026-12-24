@@ -401,14 +401,15 @@ fn send(db: &Client, case: &Json) -> Result<Json, Error> {
                 }));
             }
             let result = db.write(&changes, &WriteOptions::new())?;
-            let ids: Vec<String> = result.inserted_ids.iter().map(i64::to_string).collect();
+            let shown_id = |id: Option<i64>| id.unwrap_or(0).to_string();
+            let ids: Vec<String> = result.inserted_ids.iter().copied().map(shown_id).collect();
             let mut shown = shown_change(result.change);
             shown["inserted_ids"] = ids.into();
             if !result.defaults.is_empty() {
                 let defaults = result.defaults.iter().map(|defaults| {
                     json!({
                         "collection": defaults.collection,
-                        "id": defaults.id.to_string(),
+                        "id": shown_id(defaults.id),
                         "record": shown_record(&defaults.record),
                     })
                 });

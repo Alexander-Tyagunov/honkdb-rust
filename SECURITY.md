@@ -15,7 +15,8 @@ client cannot do. In short:
 - An answer can come from an attacker. The client limits its size, its levels and the number of its values, and a
   wrong answer is an error, not a panic. The crate forbids `unsafe` code of its own.
 - The token goes only to the given address, and over plain http only to this computer. It is in no error, no summary
-  and no log. The client writes no log.
+  and no log. The client writes no log. The library that checks the certificate can report its errors through the
+  crate `log`, but it never gets the token.
 - A write without a clear answer is an own kind of error, and the client never sends it again itself.
 
 The name and the content of a file, and all values, come from the persons who saved them. Check them before you use

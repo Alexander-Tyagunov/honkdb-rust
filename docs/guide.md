@@ -11,7 +11,7 @@ clone uses the same connections.
 
 - The address is `https://HOST[:PORT]`. Plain `http://` works only with `127.0.0.1`, `[::1]` and `localhost`.
 - The client connects to `localhost` as `127.0.0.1`, never `::1`.
-- An address with a user, a password, a path or a query is an error.
+- An address with a user, a password, a path, a query or a fragment is an error.
 - `Options` has the times, your own certificate authorities, and the use of connections.
 - The calls block the thread. In an async program, use them in a thread for blocking work.
 
@@ -42,8 +42,12 @@ the value, so a value cannot change the query.
 `result.rows` has the values in the order of `result.columns`. `result.stats.truncated` is true when the limit of
 rows removed some. `result.request_id` finds the call in the log of the server.
 
-`None` always means "not set" in a request, and "the server did not send it" in an answer. The client sends 0 and an
-empty text as they are.
+For an optional part of a request, `None` means "not set". As the value of a parameter or a field, it is null. In an
+answer, it means that the server did not give this part.
+
+The client sends 0 and an empty text as they are, with two exceptions. It refuses 0 as the id of a record in
+`Change::update`, `Change::delete`, `Param::link` and `FilePlace`, and as the number of a change in `Change::undo`.
+And it refuses an empty media type in `upload_file`.
 
 ## Values
 
@@ -105,12 +109,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-`dry_run` saves nothing and shows each record before and after.
+`dry_run` saves nothing and shows the records before and after. `preview.more` is the number of records that are not
+in the answer.
+
+`saved.inserted_ids` has one entry for each new record, in the order of the changes. An entry is `None` when the
+server gives no id for that record, for example because the token cannot read it. The record is saved all the same.
 
 ### Unknown outcome
 
 After `Kind::UnknownOutcome`, the changes can be saved or not. This happens when a byte of the request perhaps
 left the client, and no clear answer came. The client never sends a write again itself, also not after a timeout.
+
+`dry_run` gives this error too when the answer does not say that it was a dry run. Then the server perhaps does not
+know dry runs, and saved the changes.
 
 Find out with a query for something that only this write has, such as the number of an order. Send the changes
 again only when it is not there.
@@ -141,7 +152,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let bill = Record::from([("title", "Bill of March".into()), ("scan", march.into())]);
     let changes = [documents, Change::insert("documents", bill)];
     let saved = db.write(&changes, &WriteOptions::new())?;
-    let id = *saved.inserted_ids.first().ok_or("there is no new record")?;
+    let id = saved.inserted_ids.first().copied().flatten().ok_or("the server gave no id")?;
 
     let file = db.download_file(&FilePlace::new("documents", id, "scan"))?;
     // The path is ours, not the name of the file. create_new does not replace a file that exists.
@@ -187,27 +198,29 @@ A call has 40 s, and 150 s for a file. `Options::timeout` or `Client::with_timeo
 the whole call: the lookup of the name, the connection, TLS, the request, the answer and all repetitions. A server
 that sends one byte at a time cannot make it longer.
 
-Two things can go on in the background after the end of a call:
+The client cannot stop two things in time:
 
 - The standard library has no limit for the lookup of a name. The client does it in its own thread and stops
   waiting in time. The thread ends when the system answers. At most 64 lookups of one client run at the same time.
-- The system checks the certificate when you give no authorities of your own. It can use the network for that, for
-  example to look for a certificate that was taken back. The client cannot stop this check, so a call can take
-  longer. With `Options::root_cas`, the client checks the certificate itself, without the network.
+- On macOS and Windows, the system checks the certificate when you give no authorities of your own. It can use the
+  network for that, for example to look for a certificate that was taken back. So a call can take longer. On Linux,
+  and always with `Options::root_cas`, the client checks the certificate itself, without the network.
 
 The client repeats only `describe`, `query`, `history`, `download_file`, `health` and `ready`, with at most three
 attempts:
 
-- after a connection that failed or broke,
+- after a connection that failed or broke, but not after an error of TLS, such as a wrong certificate,
 - after a busy server that gives a time in `Retry-After`. The client waits at most 10 s for it. `ready` does not
   wait, because "not ready" is its answer,
-- one time after an answer that belongs to another request.
+- one time after an answer without the right check value, or one that belongs to another request.
 
 ## Connections and safety
 
 - The client uses HTTP/1.1. It follows no redirect, and it uses no proxy, also not one from `HTTPS_PROXY`.
 - It uses TLS 1.2 or 1.3 and always checks the certificate. No option turns this off. `Options::root_cas` trusts
   your own authorities in place of those of the system.
+- On Linux, the variables `SSL_CERT_FILE` and `SSL_CERT_DIR` can replace the authorities of the system. The library
+  for the certificates reads them. They change nothing with `Options::root_cas`.
 - The key exchange of TLS is not a post-quantum one. Somebody who records the traffic now could perhaps read it
   with a future quantum computer.
 - Each request has a new random value in `Lobster-Request-Check`, and the client uses an answer only when it has the
@@ -221,3 +234,5 @@ attempts:
 - The client overwrites the memory of its own copy of the token, and the buffer of each request head. It cannot do
   this for your copy, or for copies in the TLS library and the system.
 - `{:?}` shows only a summary of each type with data.
+- The client writes no log. The library that checks the certificate with the authorities of the system can report its
+  errors through the crate `log`. It never gets the token or the data.
