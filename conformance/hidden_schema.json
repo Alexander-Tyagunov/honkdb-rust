@@ -1,0 +1,9 @@
+{"other": [
+    {"op": "insert", "collection": "orders", "record": {"owner": "bob", "total": "5"}},
+    {"op": "insert", "collection": "salaries", "record": {"amount": "1"}},
+    {"op": "create_collection", "collection": "secrets", "fields": [{"name": "text", "type": "string"}]},
+    {"op": "create_index", "collection": "salaries", "field": "amount"}
+  ],
+  "cases": [
+  {"name": "the schema of a role", "method": "GET", "path": "/v1/schema", "token": "anna", "answer": {"status": 200, "json": {"version": "$text", "zone": "$text", "caller": {"name": "anna", "role": "write", "database_role": "own"}, "collections": [{"name": "products", "access": "read", "is_filtered": false, "count": 2, "fields": [{"name": "name", "type": "string", "indexed": true, "required": true, "unique": true}, {"name": "price", "type": "decimal", "indexed": false, "required": false, "unique": false}, {"name": "stock", "type": "int", "indexed": false, "required": false, "unique": false}], "computed": [], "checks": [], "unique_together": []}, {"name": "orders", "access": "write", "is_filtered": true, "count": null, "fields": [{"name": "owner", "type": "string", "indexed": false, "required": false, "unique": false}, {"name": "total", "type": "money EUR", "indexed": false, "required": false, "unique": false}, {"name": "product", "type": "link products", "indexed": true, "required": false, "unique": false}, {"name": "status", "type": "choice", "indexed": false, "required": false, "unique": false, "choices": ["open", "paid"], "default": "open"}, {"name": "scan", "type": "file", "indexed": false, "required": false, "unique": false}], "computed": [], "checks": [{"condition": "total = null or total >= 0", "message": "the total cannot be negative"}], "unique_together": []}]}}}
+]}

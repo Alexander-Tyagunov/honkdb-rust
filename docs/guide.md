@@ -1,0 +1,243 @@
+# Guide
+
+All examples work with the demo shop. `lobster demo shop.lobster` makes it, and the documentation of the server
+tells how to start a server with it. The examples read the address from `LOBSTER_URL` and the token from
+`LOBSTER_TOKEN`. The client itself does not read variables.
+
+## The client
+
+Make one `Client` and use it for the life of the program. Several threads can use it at the same time, and a
+clone uses the same connections.
+
+- The address is `https://HOST[:PORT]`. Plain `http://` works only with `127.0.0.1`, `[::1]` and `localhost`.
+- The client connects to `localhost` as `127.0.0.1`, never `::1`.
+- An address with a user, a password, a path, a query or a fragment is an error.
+- `Options` has the times, your own certificate authorities, and the use of connections.
+- The calls block the thread. In an async program, use them in a thread for blocking work.
+
+## Query
+
+This needs a token with the role `read`.
+
+```rust
+use lobsterdb::{Client, Decimal, Query};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let db = Client::new(&std::env::var("LOBSTER_URL")?, &std::env::var("LOBSTER_TOKEN")?)?;
+    let least: Decimal = "5.00".parse()?;
+    let text = "products | where price > $least | sort -price | select name, price";
+    let result = db.query(&Query::new(text).param("least", least))?;
+    for record in result.records()? {
+        if let (Some(name), Some(price)) = (record.get("name"), record.get("price")) {
+            println!("{} {}", name.as_str().unwrap_or("?"), price.as_decimal().unwrap_or_default());
+        }
+    }
+    Ok(())
+}
+```
+
+Give each value with `param`, and never put one into the text. The server reads the query first and then uses
+the value, so a value cannot change the query.
+
+`result.rows` has the values in the order of `result.columns`. `result.stats.truncated` is true when the limit of
+rows removed some. `result.request_id` finds the call in the log of the server.
+
+For an optional part of a request, `None` means "not set". As the value of a parameter or a field, it is null. In an
+answer, it means that the server did not give this part.
+
+The client sends 0 and an empty text as they are, with two exceptions:
+
+- It refuses 0 as the id of a record or the number of a change in a `Change`, and as the id in `Param::link` and
+  `FilePlace`. In a `Change`, it also refuses a text such as `"0"`, `"01"` or `"+1"` there, and as the `id` in a record.
+- It refuses an empty media type in `upload_file`.
+
+## Values
+
+| LobsterDB | In a result or a record | For a field in `param` |
+| --- | --- | --- |
+| `string`, `choice` | `Value::String` | a text, or `Param::choice("new")` |
+| `bool` | `Value::Bool` | `bool` |
+| `int` | `Value::Int` | an integer |
+| `float` | `Value::Float` | `f64` |
+| `decimal` | `Value::Decimal` | `Decimal` |
+| `money EUR` | `Value::Decimal`. The currency is in `result.types` | `Param::money("EUR", amount)` |
+| `link customers` | `Value::Int`, the id | `Param::link("customers", id)` |
+| `date` | `Value::Date` | `Date` |
+| `timestamp` | `Value::Timestamp`, in UTC | `Timestamp` |
+| `appointment` | `Value::Appointment` | `Appointment` |
+| `file` | `Value::File`. In a write, it is `NewFile` | not possible |
+| `json` | `Value::Json` | not possible |
+| null | `Value::Null` | `None::<i64>` |
+
+`Decimal` and `Value::Int` keep each digit. An `f64` does not, so do not use it for money. `Decimal` keeps its
+exact text and does not calculate: give the text to the number library of your choice.
+
+`Value::Json` keeps the text of the server without a change. An object in it can have a name twice, because the
+server saves the text of a user as it is. Send a number with many digits in it as a string, because a server can round
+a JSON number.
+
+For `in $name`, give a `Vec` or `Param::list`.
+
+## Write
+
+All changes of one call are saved, or none. This needs a token with the role `write`.
+
+**Warning: this example changes product 1 and deletes item 1.** Try it with the demo shop.
+
+```rust
+use lobsterdb::{Change, Client, Decimal, Kind, Record, WriteOptions};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let db = Client::new(&std::env::var("LOBSTER_URL")?, &std::env::var("LOBSTER_TOKEN")?)?;
+    let price: Decimal = "24.50".parse()?;
+    let changes = [
+        Change::insert(
+            "products",
+            Record::from([("name", "Lamp".into()), ("price", price.clone().into())]),
+        ),
+        Change::update("products", 1, Record::from([("price", price.into())])),
+        Change::delete("items", 1),
+    ];
+    let options = WriteOptions::new().reason("new prices");
+    let preview = db.dry_run(&changes, &options)?;
+    println!("{} records would change", preview.records.len());
+    match db.write(&changes, &options) {
+        Ok(saved) => println!("{} new records", saved.inserted_ids.len()),
+        Err(error) if error.kind() == Kind::UnknownOutcome => {
+            return Err("The changes can be saved or not. Look before you send them again.".into());
+        }
+        Err(error) => return Err(error.into()),
+    }
+    Ok(())
+}
+```
+
+`dry_run` saves nothing and shows the records before and after. `preview.more` is the number of records that are not
+in the answer.
+
+`saved.inserted_ids` has one entry for each new record, in the order of the changes. An entry is `None` when the
+server gives no id for that record, for example because the token cannot read it. The record is saved all the same.
+
+`saved.defaults` can leave out a new record. Use its `id` to find the record, and not its position.
+
+### Unknown outcome
+
+After `Kind::UnknownOutcome`, the changes can be saved or not. This happens when a byte of the request perhaps
+left the client, and no clear answer came. The client never sends a write again itself, also not after a timeout.
+
+`dry_run` gives this error too when the answer does not say that it was a dry run. Then the server perhaps does not
+know dry runs, and saved the changes.
+
+Find out with a query for something that only this write has, such as the number of an order. Send the changes
+again only when it is not there.
+
+When the client could not connect, or the TLS handshake failed, the error ends with "nothing was sent". Then
+nothing is saved.
+
+## Files
+
+`download_file` returns the bytes and does not write to the disk. The name of the file comes from the person who
+saved it, so choose the path yourself.
+
+```rust
+use std::fs::OpenOptions;
+use std::io::Write;
+
+use lobsterdb::{Change, Client, FilePlace, NewFile, Record, WriteOptions};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let db = Client::new(&std::env::var("LOBSTER_URL")?, &std::env::var("LOBSTER_TOKEN")?)?;
+    let title = Record::from([("name", "title".into()), ("type", "string".into())]);
+    let scan = Record::from([("name", "scan".into()), ("type", "file".into())]);
+    let documents = Change::operation(
+        "create_collection",
+        [("collection", "documents".into()), ("fields", vec![title, scan].into())],
+    );
+    let march = NewFile::new("march.txt", "24.50 EUR\n");
+    let bill = Record::from([("title", "Bill of March".into()), ("scan", march.into())]);
+    let changes = [documents, Change::insert("documents", bill)];
+    let saved = db.write(&changes, &WriteOptions::new())?;
+    let id = saved.inserted_ids.first().copied().flatten().ok_or("the server gave no id")?;
+
+    let file = db.download_file(&FilePlace::new("documents", id, "scan"))?;
+    // The path is ours, not the name of the file. create_new does not replace a file that exists.
+    OpenOptions::new().write(true).create_new(true).open("bill.txt")?.write_all(&file.content)?;
+    Ok(())
+}
+```
+
+A file can have at most 25 MiB. `upload_file` saves a file in a record that exists. In a `write`, the whole
+request with its files can have at most 4 MiB.
+
+## Errors
+
+`error.kind()` tells what a program can do:
+
+| Kind | Meaning |
+| --- | --- |
+| `Config` | The address, the token or an option is not valid |
+| `Connection` | There is no connection, or it broke |
+| `Timeout` | There was no answer in time |
+| `Auth` | The server does not accept the token, or its role does not permit the call |
+| `Request` | The client or the server refused the input. Nothing was saved |
+| `Busy` | The server has no place for the call now |
+| `Server` | The server failed |
+| `Protocol` | The answer is not a valid one of a LobsterDB server |
+| `UnknownOutcome` | A write was sent, and it can be saved or not |
+
+`error.code()` is the reason for programs, such as `not_unique`. Two codes come from the client:
+
+- `repeated_name`: an object of the answer has a name twice, so its meaning is not clear.
+- `request_check_failed`: the server did not return the check value of the request correctly. Perhaps a proxy removed
+  it or mixed up two answers, or the server is a build from before LobsterDB 0.1.0. See
+  [Connections and safety](#connections-and-safety) and [Compatibility](../COMPATIBILITY.md).
+
+A read gives `Protocol` with these codes, and a write that was sent gives `UnknownOutcome`.
+
+The text of an error never has a value, the token, the address or a text of the server. `server_message()` and
+`server_hint()` have the text of the server, if it sent one. It can have data, so do not log it.
+
+## Time and repetition
+
+A call has 40 s, and 150 s for a file. `Options::timeout` or `Client::with_timeout` sets another time. It holds for
+the whole call: the lookup of the name, the connection, TLS, the request, the answer and all repetitions. A server
+that sends one byte at a time cannot make it longer.
+
+The client cannot stop two things in time:
+
+- The standard library has no limit for the lookup of a name. The client does it in its own thread and stops
+  waiting in time. The thread ends when the system answers. At most 64 lookups of one client run at the same time.
+- On macOS and Windows, the system checks the certificate when you give no authorities of your own. It can use the
+  network for that, for example to look for a certificate that was taken back. So a call can take longer. On Linux,
+  and always with `Options::root_cas`, the client checks the certificate itself, without the network.
+
+The client repeats only `describe`, `query`, `history`, `download_file`, `health` and `ready`, with at most three
+attempts:
+
+- after a connection that failed or broke, but not after an error of TLS, such as a wrong certificate,
+- after a busy server that gives a time in `Retry-After`. The client waits at most 10 s for it. `ready` does not
+  wait, because "not ready" is its answer,
+- one time after an answer without the right check value, or one that belongs to another request.
+
+## Connections and safety
+
+- The client uses HTTP/1.1. It follows no redirect, and it uses no proxy, also not one from `HTTPS_PROXY`.
+- It uses TLS 1.2 or 1.3 and always checks the certificate. No option turns this off. `Options::root_cas` trusts
+  your own authorities in place of those of the system.
+- On Linux, the variables `SSL_CERT_FILE` and `SSL_CERT_DIR` can replace the authorities of the system. The library
+  for the certificates reads them. They change nothing with `Options::root_cas`.
+- With TLS 1.3, the client offers the post-quantum key exchange X25519MLKEM768 and uses it when the server supports it.
+  Otherwise the key exchange is a classical one. Certificates still have classical signatures.
+- Each request has a new random value in `Lobster-Request-Check`, and the client uses an answer only when it has the
+  same value. This finds an answer that belongs to another request, for example after an error in a proxy. It does
+  not prove who the server is: only TLS does that.
+- A connection is used again for up to 5 s after a call. At most 64 are open at the same time, and another call
+  waits for a place. `Options::reuse_connections(false)` gives each request its own connection. Use it for a client
+  shared by several users behind a proxy.
+- `Client::close` closes the connections that no call uses. Without it, they close with the next call or with the
+  drop of the last clone.
+- The client overwrites the memory of its own copy of the token, and the buffer of each request head. It cannot do
+  this for your copy, or for copies in the TLS library and the system.
+- `{:?}` shows only a summary of each type with data.
+- The client writes no log. The library that checks the certificate with the authorities of the system can report its
+  errors through the crate `log`. It never gets the token or the data.

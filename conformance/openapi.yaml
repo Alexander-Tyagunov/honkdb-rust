@@ -1,0 +1,857 @@
+openapi: 3.1.0
+info:
+  title: LobsterDB server
+  version: "1"
+  summary: One LobsterDB database for many programs and agents.
+  description: |
+    The contract is this file together with README.md in the same directory. README.md has the rules
+    that a schema cannot say: the order of the checks, what a role hides, and when to send a request
+    again. `x-state` is `fixed` or `draft`. An SDK can repeat only a request with `x-read: true`.
+    An answer without the header Lobster-Api-Version does not come from this API.
+  license:
+    name: Apache-2.0
+    identifier: Apache-2.0
+servers:
+  - url: http://127.0.0.1:7600
+    description: The default. A server for other computers has https.
+security:
+  - token: []
+tags:
+  - name: data
+  - name: files
+  - name: owner
+  - name: health
+paths:
+  /healthz:
+    parameters: [{ $ref: "#/components/parameters/RequestCheck" }]
+    get:
+      operationId: health
+      x-read: true
+      tags: [health]
+      summary: The program runs
+      x-state: fixed
+      security: []
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+  /readyz:
+    parameters: [{ $ref: "#/components/parameters/RequestCheck" }]
+    get:
+      operationId: ready
+      x-read: true
+      tags: [health]
+      summary: The server can answer queries
+      x-state: fixed
+      security: []
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+        "503": { $ref: "#/components/responses/Busy" }
+  /v1/info:
+    parameters: [{ $ref: "#/components/parameters/RequestCheck" }]
+    get:
+      operationId: info
+      x-read: true
+      tags: [data]
+      summary: The server, its limits, and the token of the caller
+      x-role: read
+      x-state: draft
+      responses:
+        "200":
+          description: The information
+          headers:
+            Lobster-Request-Id: { $ref: "#/components/headers/RequestId" }
+            Lobster-Api-Version: { $ref: "#/components/headers/ApiVersion" }
+            Lobster-Request-Check: { $ref: "#/components/headers/RequestCheck" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Info" }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/describe:
+    parameters: [{ $ref: "#/components/parameters/RequestCheck" }]
+    get:
+      operationId: describe
+      x-read: true
+      tags: [data]
+      summary: The structure as text, for agents and people
+      x-role: read
+      x-state: fixed
+      responses:
+        "200":
+          description: Text whose form can change. A program uses /v1/schema.
+          headers:
+            Lobster-Request-Id: { $ref: "#/components/headers/RequestId" }
+            Lobster-Api-Version: { $ref: "#/components/headers/ApiVersion" }
+            Lobster-Request-Check: { $ref: "#/components/headers/RequestCheck" }
+          content:
+            text/plain:
+              schema: { type: string }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/schema:
+    parameters: [{ $ref: "#/components/parameters/RequestCheck" }]
+    get:
+      operationId: schema
+      x-read: true
+      tags: [data]
+      summary: The structure as JSON
+      x-role: read
+      x-state: fixed
+      responses:
+        "200":
+          description: Only the collections and fields that the token can see
+          headers:
+            Lobster-Request-Id: { $ref: "#/components/headers/RequestId" }
+            Lobster-Api-Version: { $ref: "#/components/headers/ApiVersion" }
+            Lobster-Request-Check: { $ref: "#/components/headers/RequestCheck" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Schema" }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/query:
+    parameters: [{ $ref: "#/components/parameters/RequestCheck" }]
+    post:
+      operationId: query
+      x-read: true
+      tags: [data]
+      summary: Run a query, or get the next page of one
+      x-role: read
+      x-state: fixed
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: "#/components/schemas/Query"
+                - $ref: "#/components/schemas/NextPage"
+      responses:
+        "200":
+          description: The rows
+          headers:
+            Lobster-Request-Id: { $ref: "#/components/headers/RequestId" }
+            Lobster-Api-Version: { $ref: "#/components/headers/ApiVersion" }
+            Lobster-Request-Check: { $ref: "#/components/headers/RequestCheck" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Result" }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/export:
+    parameters: [{ $ref: "#/components/parameters/RequestCheck" }]
+    post:
+      operationId: export
+      x-read: true
+      tags: [data]
+      summary: All rows of a query as a stream
+      description: The last line tells if the export is complete. See README.md.
+      x-role: read
+      x-state: draft
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Export" }
+      responses:
+        "200":
+          description: A head, one line for each row, and an end
+          headers:
+            Lobster-Request-Id: { $ref: "#/components/headers/RequestId" }
+            Lobster-Api-Version: { $ref: "#/components/headers/ApiVersion" }
+            Lobster-Request-Check: { $ref: "#/components/headers/RequestCheck" }
+          content:
+            application/x-ndjson:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/ExportHead"
+                  - $ref: "#/components/schemas/Row"
+                  - $ref: "#/components/schemas/ExportEnd"
+                  - $ref: "#/components/schemas/Error"
+        default: { $ref: "#/components/responses/Error" }
+  /v1/write:
+    parameters: [{ $ref: "#/components/parameters/RequestCheck" }]
+    post:
+      operationId: write
+      x-read: false
+      tags: [data]
+      summary: Save a list of changes, all or none
+      x-role: write
+      x-state: fixed
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Write" }
+      responses:
+        "200":
+          description: The changes are on the disk, or the result of a dry run
+          headers:
+            Lobster-Request-Id: { $ref: "#/components/headers/RequestId" }
+            Lobster-Api-Version: { $ref: "#/components/headers/ApiVersion" }
+            Lobster-Request-Check: { $ref: "#/components/headers/RequestCheck" }
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/Written"
+                  - $ref: "#/components/schemas/DryRun"
+        default: { $ref: "#/components/responses/Error" }
+  /v1/load:
+    parameters: [{ $ref: "#/components/parameters/RequestCheck" }]
+    post:
+      operationId: load
+      x-read: false
+      tags: [data]
+      summary: Save many records in one transaction
+      x-role: write
+      x-state: draft
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/x-ndjson:
+            schema:
+              description: The first line is a LoadHead, and each other line is a RecordChange.
+              oneOf:
+                - $ref: "#/components/schemas/LoadHead"
+                - $ref: "#/components/schemas/RecordChange"
+      responses:
+        "200":
+          description: The records are on the disk, or the dry run found no problem
+          headers:
+            Lobster-Request-Id: { $ref: "#/components/headers/RequestId" }
+            Lobster-Api-Version: { $ref: "#/components/headers/ApiVersion" }
+            Lobster-Request-Check: { $ref: "#/components/headers/RequestCheck" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Loaded" }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/history:
+    parameters: [{ $ref: "#/components/parameters/RequestCheck" }]
+    post:
+      operationId: history
+      x-read: true
+      tags: [data]
+      summary: Who changed what, when and why
+      x-role: write
+      x-state: fixed
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/HistoryRequest" }
+      responses:
+        "200":
+          description: The changes with the newest first, or the records of one change
+          headers:
+            Lobster-Request-Id: { $ref: "#/components/headers/RequestId" }
+            Lobster-Api-Version: { $ref: "#/components/headers/ApiVersion" }
+            Lobster-Request-Check: { $ref: "#/components/headers/RequestCheck" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/History" }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/file:
+    parameters:
+      - { $ref: "#/components/parameters/RequestCheck" }
+      - { name: collection, in: query, required: true, schema: { type: string } }
+      - { name: id, in: query, required: true, schema: { $ref: "#/components/schemas/Id" } }
+      - { name: field, in: query, required: true, schema: { type: string } }
+    get:
+      operationId: getFile
+      x-read: true
+      tags: [files]
+      summary: Download the file of a record
+      x-role: read
+      x-state: fixed
+      responses:
+        "200":
+          description: The bytes. A browser saves them and never shows them.
+          headers:
+            Lobster-Request-Id: { $ref: "#/components/headers/RequestId" }
+            Lobster-Api-Version: { $ref: "#/components/headers/ApiVersion" }
+            Lobster-Request-Check: { $ref: "#/components/headers/RequestCheck" }
+            Cache-Control: { schema: { const: no-store } }
+            X-Content-Type-Options: { required: true, schema: { const: nosniff } }
+            Content-Security-Policy:
+              required: true
+              schema: { const: "default-src 'none'; sandbox" }
+            Content-Disposition:
+              required: true
+              description: Only filename*. All bytes except A-Z a-z 0-9 - . _ are encoded.
+              schema:
+                type: string
+                pattern: "^attachment; filename\\*=UTF-8''([A-Za-z0-9._-]|%[0-9A-F]{2})+$"
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary, maxLength: 26214400 }
+        default: { $ref: "#/components/responses/Error" }
+    put:
+      operationId: putFile
+      x-read: false
+      tags: [files]
+      summary: Put a file in a field of a record that exists
+      description: >
+        Content-Type is the media type of the file. The address has no name of the file, because a
+        proxy writes addresses to its log.
+      x-role: write
+      x-state: fixed
+      parameters:
+        - name: Lobster-File-Name
+          in: header
+          required: true
+          description: >
+            The name in UTF-8. Bytes other than A-Z a-z 0-9 - . _ ~ are % codes. README.md has the
+            names that the server refuses.
+          schema: { type: string, minLength: 1, maxLength: 765 }
+          example: M%C3%A4rz%202026.pdf
+      requestBody:
+        required: true
+        content:
+          "*/*":
+            schema: { type: string, format: binary, maxLength: 26214400 }
+      responses:
+        "200":
+          description: The file is on the disk
+          headers:
+            Lobster-Request-Id: { $ref: "#/components/headers/RequestId" }
+            Lobster-Api-Version: { $ref: "#/components/headers/ApiVersion" }
+            Lobster-Request-Check: { $ref: "#/components/headers/RequestCheck" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FileWritten" }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/backup:
+    parameters: [{ $ref: "#/components/parameters/RequestCheck" }]
+    post:
+      operationId: backup
+      x-read: false
+      tags: [owner]
+      summary: Write a checked copy to the backup directory of the server
+      x-role: admin
+      x-state: fixed
+      responses:
+        "200":
+          description: The server chose the name
+          headers:
+            Lobster-Request-Id: { $ref: "#/components/headers/RequestId" }
+            Lobster-Api-Version: { $ref: "#/components/headers/ApiVersion" }
+            Lobster-Request-Check: { $ref: "#/components/headers/RequestCheck" }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [file, records]
+                properties:
+                  file: { type: string }
+                  records: { $ref: "#/components/schemas/Count" }
+        default: { $ref: "#/components/responses/Error" }
+  /metrics:
+    parameters: [{ $ref: "#/components/parameters/RequestCheck" }]
+    get:
+      operationId: metrics
+      x-read: true
+      tags: [owner]
+      summary: Numbers for Prometheus
+      x-role: admin
+      x-state: fixed
+      responses:
+        "200":
+          description: The text format of Prometheus
+          headers:
+            Lobster-Request-Id: { $ref: "#/components/headers/RequestId" }
+            Lobster-Api-Version: { $ref: "#/components/headers/ApiVersion" }
+            Lobster-Request-Check: { $ref: "#/components/headers/RequestCheck" }
+          content:
+            text/plain:
+              schema: { type: string }
+        default: { $ref: "#/components/responses/Error" }
+components:
+  securitySchemes:
+    token:
+      type: http
+      scheme: bearer
+      description: Exactly one Authorization header. Never in an address or a cookie.
+  headers:
+    RequestId:
+      required: true
+      description: The log of the server has the same one.
+      schema: { type: string, pattern: "^[0-9a-f]{32}$" }
+    ApiVersion:
+      required: true
+      schema: { const: "1" }
+    RequestCheck:
+      required: false
+      description: The value of the same header in the request. Missing when the request does not have a correct one.
+      schema: { type: string, pattern: "^[0-9a-f]{32}$" }
+    RetryAfter:
+      required: true
+      description: Seconds
+      schema: { type: integer, minimum: 1 }
+  parameters:
+    RequestCheck:
+      name: Lobster-Request-Check
+      in: header
+      required: false
+      description: >-
+        A new random value for each request. The answer has the same one. When it is missing or different, the answer is
+        for another request.
+      schema: { type: string, pattern: "^[0-9a-f]{32}$" }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      x-state: draft
+      description: At least 128 random bits for this call. No server has it until /v1/info gives a time.
+      schema: { type: string, pattern: "^[A-Za-z0-9_-]{22,64}$" }
+  responses:
+    Ok:
+      description: The text "ok" and a line end
+      headers:
+        Lobster-Request-Id: { $ref: "#/components/headers/RequestId" }
+        Lobster-Api-Version: { $ref: "#/components/headers/ApiVersion" }
+        Lobster-Request-Check: { $ref: "#/components/headers/RequestCheck" }
+      content:
+        text/plain:
+          schema: { const: "ok\n" }
+    Busy:
+      description: No free place. Nothing was saved.
+      headers:
+        Lobster-Request-Id: { $ref: "#/components/headers/RequestId" }
+        Lobster-Api-Version: { $ref: "#/components/headers/ApiVersion" }
+        Lobster-Request-Check: { $ref: "#/components/headers/RequestCheck" }
+        Retry-After: { $ref: "#/components/headers/RetryAfter" }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Error:
+      description: >
+        An error with a code. 401 has WWW-Authenticate, and 429 and 503 have Retry-After. Only after
+        500 or without an answer, a write can be saved.
+      headers:
+        Lobster-Request-Id: { $ref: "#/components/headers/RequestId" }
+        Lobster-Api-Version: { $ref: "#/components/headers/ApiVersion" }
+        Lobster-Request-Check: { $ref: "#/components/headers/RequestCheck" }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              description: A client accepts codes that are not in this list.
+              x-known-codes:
+                "400": [invalid_request, invalid_query, invalid_input, invalid_value, unknown_name]
+                "401": [unauthorized]
+                "403": [forbidden, not_allowed]
+                "404": [not_found, record_not_found]
+                "405": [method_not_allowed]
+                "408": [request_timeout]
+                "409": [id_exists, not_unique, broken_link, backup_running, no_backup_dir, cursor_expired, key_reused, in_progress, record_changed]
+                "413": [request_too_large]
+                "421": [wrong_host]
+                "422": [required, check_failed, query_too_large, query_timeout, result_too_large]
+                "429": [rate_limited]
+                "500": [internal]
+                "503": [busy]
+                "507": [disk_full]
+            message: { type: string, description: It has no values of records. }
+            hint: { type: string }
+            start: { type: integer, minimum: 0, description: A byte in the text of the query }
+            end: { type: integer, minimum: 0 }
+            position: { type: integer, minimum: 1, description: The change or the line with the problem }
+            detail:
+              type: string
+              description: The message with values, only with the request header Lobster-Error-Values. Do not write it to a log.
+    Id:
+      description: In an answer, always a string. A request can also use a number.
+      type: [string, integer]
+      pattern: "^[0-9]{1,19}$"
+      minimum: 0
+    AnswerId: { type: string, pattern: "^[0-9]{1,19}$" }
+    Count: { type: integer, minimum: 0, maximum: 9007199254740991 }
+    Decimal:
+      description: For decimal and money, in both directions. Never a JSON number.
+      type: string
+      pattern: "^-?[0-9]{1,29}(\\.[0-9]{1,9})?$"
+    Types:
+      description: The collections and the fields of an answer, each with its type
+      type: object
+      additionalProperties:
+        type: object
+        additionalProperties: { type: string, example: money EUR }
+    Value:
+      description: >
+        int, link, decimal and money are strings in an answer. A decimal and money have the schema
+        Decimal in a request too, and the server refuses a number for them. README.md has the form of
+        each type. The type of a value is in `types` of the answer or in /v1/schema.
+      type: [string, number, boolean, "null", object, array]
+    Row:
+      type: array
+      items: { $ref: "#/components/schemas/Value" }
+    Record:
+      type: object
+      additionalProperties: { $ref: "#/components/schemas/Value" }
+    Params:
+      type: object
+      maxProperties: 1000
+      additionalProperties:
+        oneOf:
+          - $ref: "#/components/schemas/Param"
+          - type: array
+            maxItems: 10000
+            items: { $ref: "#/components/schemas/Param" }
+    Param:
+      oneOf:
+        - type: [string, integer, boolean, "null"]
+        - type: object
+          additionalProperties: false
+          required: [type, value]
+          properties:
+            type: { enum: [string, int, float, bool, date, timestamp, appointment, choice] }
+            value: { type: [string, number, boolean, "null"] }
+        - type: object
+          additionalProperties: false
+          required: [type, value]
+          properties:
+            type: { type: string, pattern: "^(decimal|money [A-Z]{3})$" }
+            value:
+              oneOf:
+                - $ref: "#/components/schemas/Decimal"
+                - type: "null"
+        - type: object
+          additionalProperties: false
+          required: [type, value]
+          properties:
+            type: { type: string, pattern: "^link .+$" }
+            value:
+              oneOf:
+                - $ref: "#/components/schemas/Id"
+                - type: "null"
+    Query:
+      type: object
+      additionalProperties: false
+      required: [query]
+      properties:
+        query: { type: string }
+        params: { $ref: "#/components/schemas/Params" }
+        max_rows: { type: integer, minimum: 0, default: 1000, description: More than 100000 gives 100000. }
+        zone: { type: string, example: Europe/Berlin }
+        pages: { type: boolean, default: false, x-state: draft }
+    NextPage:
+      type: object
+      x-state: draft
+      additionalProperties: false
+      required: [cursor]
+      properties:
+        cursor: { type: string, pattern: "^[A-Za-z0-9_-]{43}$" }
+    Export:
+      type: object
+      additionalProperties: false
+      required: [query]
+      properties:
+        query: { type: string }
+        params: { $ref: "#/components/schemas/Params" }
+        zone: { type: string }
+    Result:
+      type: object
+      required: [columns, types, rows, stats]
+      properties:
+        columns: { type: array, items: { type: string } }
+        types: { type: array, items: { type: string } }
+        rows: { type: array, items: { $ref: "#/components/schemas/Row" } }
+        next: { type: string, x-state: draft, pattern: "^[A-Za-z0-9_-]{43}$", description: 256 random bits for the next page }
+        state:
+          description: >-
+            A text that changes when a commit touches a collection of the query. It is no proof that a record is
+            unchanged. A token with a role of the database and a token with --can (not built yet) do not get it.
+          x-state: draft
+          x-hidden-from-database-roles: true
+          type: string
+          maxLength: 64
+        stats:
+          type: object
+          required: [rows, truncated]
+          properties:
+            rows: { $ref: "#/components/schemas/Count" }
+            truncated: { type: boolean }
+            plan: { type: string, x-hidden-from-database-roles: true }
+            scanned: { $ref: "#/components/schemas/Count", x-hidden-from-database-roles: true }
+            elapsed_us: { $ref: "#/components/schemas/Count", x-hidden-from-database-roles: true }
+    ExportHead:
+      type: object
+      required: [columns, types]
+      properties:
+        columns: { type: array, items: { type: string } }
+        types: { type: array, items: { type: string } }
+    ExportEnd:
+      type: object
+      required: [end, rows]
+      properties:
+        end: { const: true }
+        rows: { $ref: "#/components/schemas/Count" }
+    Write:
+      type: object
+      additionalProperties: false
+      required: [changes]
+      properties:
+        changes:
+          type: array
+          items:
+            anyOf:
+              - $ref: "#/components/schemas/RecordChange"
+              - $ref: "#/components/schemas/OtherChange"
+        dry_run: { type: boolean, default: false }
+        reason: { type: string }
+    RecordChange:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [op, collection, record]
+          properties:
+            op: { const: insert }
+            collection: { type: string }
+            record: { $ref: "#/components/schemas/Record" }
+        - type: object
+          additionalProperties: false
+          required: [op, collection, id, record]
+          properties:
+            op: { const: update }
+            collection: { type: string }
+            id: { $ref: "#/components/schemas/Id" }
+            expected: { $ref: "#/components/schemas/Expected" }
+            record: { $ref: "#/components/schemas/Record" }
+        - type: object
+          additionalProperties: false
+          required: [op, collection, id]
+          properties:
+            op: { const: delete }
+            collection: { type: string }
+            id: { $ref: "#/components/schemas/Id" }
+            expected: { $ref: "#/components/schemas/Expected" }
+    Expected:
+      description: >-
+        Values that the client read before. It needs the right to read the record and each field. Computed fields and
+        fields with the type file or json are not allowed. When one value is different now, nothing is saved, and the
+        answer is 409 record_changed with only the position of the change. README.md has the order of the checks.
+        Only in /v1/write.
+      x-state: draft
+      type: object
+      minProperties: 1
+      additionalProperties: true
+    OtherChange:
+      description: docs/server.md has the members of each operation. The server refuses unknown ones.
+      type: object
+      required: [op]
+      properties:
+        op:
+          enum: [create_collection, create_index, set_rules, set_computed, set_unique_together, set_checks, set_triggers, set_schedules, set_roles, set_numbers, set_currency, set_choices, set_time_zone, undo, purge, keep_history, remove_history]
+    Written:
+      type: object
+      required: [committed, inserted_ids]
+      properties:
+        committed: { const: true }
+        inserted_ids: { type: array, items: { $ref: "#/components/schemas/AnswerId" } }
+        change: { $ref: "#/components/schemas/Count" }
+        defaults:
+          type: array
+          description: The new records with the values that the server added
+          items:
+            type: object
+            required: [collection, id, record]
+            properties:
+              collection: { type: string }
+              id: { $ref: "#/components/schemas/AnswerId" }
+              record: { $ref: "#/components/schemas/Record" }
+        types: { $ref: "#/components/schemas/Types", description: Only with defaults }
+        defaults_complete: { const: false, description: Only when some defaults are missing here }
+        triggers: { type: array, items: { type: object } }
+    DryRun:
+      type: object
+      required: [committed, dry_run, types, records, more]
+      properties:
+        types: { $ref: "#/components/schemas/Types" }
+        committed: { const: false }
+        dry_run: { const: true }
+        records: { type: array, items: { $ref: "#/components/schemas/Difference" } }
+        more: { $ref: "#/components/schemas/Count" }
+        triggers: { type: array, items: { type: object } }
+    Difference:
+      type: object
+      required: [collection, before, after]
+      description: >-
+        In a dry run for a token with a role of the database, a new record has no id, no automatic number, and
+        no computed field that uses one of them.
+      properties:
+        collection: { type: string }
+        id: { $ref: "#/components/schemas/AnswerId" }
+        before: { $ref: "#/components/schemas/RecordState" }
+        after: { $ref: "#/components/schemas/RecordState" }
+    RecordState:
+      description: null when there is no record, and "purged" when somebody removed it for ever
+      oneOf:
+        - $ref: "#/components/schemas/Record"
+        - type: "null"
+        - const: purged
+    LoadHead:
+      type: object
+      additionalProperties: false
+      properties:
+        dry_run: { type: boolean, default: false }
+        reason: { type: string }
+    Loaded:
+      type: object
+      required: [committed, inserted, updated, deleted]
+      properties:
+        committed: { type: boolean }
+        dry_run: { const: true }
+        change: { $ref: "#/components/schemas/Count" }
+        inserted: { $ref: "#/components/schemas/Count" }
+        updated: { $ref: "#/components/schemas/Count" }
+        deleted: { $ref: "#/components/schemas/Count" }
+    HistoryRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        collection: { type: string }
+        id: { $ref: "#/components/schemas/Id" }
+        change: { type: integer, minimum: 1 }
+        before: { type: integer, minimum: 1 }
+        limit: { type: integer, minimum: 1, default: 50, description: More than 1000 gives 1000. }
+    History:
+      type: object
+      required: [more]
+      properties:
+        types:
+          $ref: "#/components/schemas/Types"
+          description: Only when the answer has before and after
+        changes: { type: array, items: { $ref: "#/components/schemas/Change" } }
+        states: { type: array, items: { $ref: "#/components/schemas/Difference" } }
+        more: { $ref: "#/components/schemas/Count" }
+        change: { $ref: "#/components/schemas/Count" }
+        at: { type: string }
+        by: { type: string }
+        reason: { type: string }
+        records: { $ref: "#/components/schemas/Count" }
+    Change:
+      type: object
+      required: [change, at, records]
+      properties:
+        change: { $ref: "#/components/schemas/Count" }
+        at: { type: string }
+        by: { type: string }
+        reason: { type: string }
+        undoes: { $ref: "#/components/schemas/Count" }
+        records: { $ref: "#/components/schemas/Count" }
+        schema: { const: true }
+        before: { $ref: "#/components/schemas/RecordState" }
+        after: { $ref: "#/components/schemas/RecordState" }
+    FileWritten:
+      type: object
+      required: [committed]
+      properties:
+        committed: { const: true }
+        change: { $ref: "#/components/schemas/Count" }
+    Caller:
+      type: object
+      required: [name, role, database_role]
+      properties:
+        name: { type: string }
+        role: { enum: [read, write, admin] }
+        database_role: { type: [string, "null"] }
+    Info:
+      type: object
+      required: [name, version, api, instance, token, idempotency, limits]
+      properties:
+        name: { const: lobsterdb }
+        version: { type: string }
+        api: { const: "1" }
+        instance: { type: string, pattern: "^[0-9a-f]{32}$" }
+        token:
+          allOf:
+            - $ref: "#/components/schemas/Caller"
+            - type: object
+              required: [can, last_day]
+              properties:
+                can:
+                  type: [array, "null"]
+                  items: { enum: [insert, update, delete, schema] }
+                last_day: { type: [string, "null"], format: date }
+        idempotency:
+          description: null when the server has no keys for a safe write
+          type: [object, "null"]
+          required: [seconds]
+          properties:
+            seconds: { $ref: "#/components/schemas/Count" }
+        request_check:
+          description: Missing in a server that ignores the header Lobster-Request-Check
+          type: boolean
+        limits:
+          type: object
+          description: >-
+            load_bytes and mcp_request_bytes are missing in a version that does not have these limits. A client MUST NOT
+            guess them.
+          required: [request_bytes, response_bytes, file_bytes, rows, requests_per_second]
+          additionalProperties: { $ref: "#/components/schemas/Count" }
+    Schema:
+      type: object
+      required: [version, zone, caller, collections]
+      properties:
+        version: { type: string, description: Changes with each part of this answer except count. }
+        zone: { type: string }
+        history:
+          description: Missing for a token with a role of the database
+          type: [object, "null"]
+          required: [days]
+          properties:
+            days: { type: [integer, "null"] }
+        caller: { $ref: "#/components/schemas/Caller" }
+        collections: { type: array, items: { $ref: "#/components/schemas/Collection" } }
+    Collection:
+      type: object
+      required: [name, access, is_filtered, count, fields, computed]
+      properties:
+        name: { type: string }
+        access: { enum: [read, write] }
+        is_filtered: { type: boolean }
+        count:
+          description: null when is_filtered is true
+          type: [integer, "null"]
+        fields: { type: array, items: { $ref: "#/components/schemas/Field" } }
+        computed:
+          type: array
+          items:
+            type: object
+            required: [name, type, expression]
+            properties:
+              name: { type: string }
+              type: { type: string }
+              expression: { type: string }
+        checks:
+          type: array
+          items:
+            type: object
+            required: [condition]
+            properties:
+              condition: { type: string }
+              message: { type: string }
+        unique_together: { type: array, items: { type: array, items: { type: string } } }
+    Field:
+      type: object
+      required: [name, type, indexed, required, unique]
+      properties:
+        name: { type: string }
+        type: { type: string }
+        choices: { type: array, items: { type: string } }
+        indexed: { type: boolean }
+        required: { type: boolean }
+        unique: { type: boolean }
+        default: { $ref: "#/components/schemas/Value" }
+        default_expression: { type: string }
+        auto: { type: string }

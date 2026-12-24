@@ -1,0 +1,4 @@
+{"options": ["--rate", "1"], "cases": [
+  {"name": "too many requests", "times": 20, "path": "/v1/query", "token": "read", "json": {"query": "products"}, "answer": {"status": 429, "code": "rate_limited", "headers": {"retry-after": "$text"}}},
+  {"name": "another token has its own rate", "path": "/v1/query", "token": "write", "json": {"query": "products"}, "answer": {"status": 200}}
+]}
