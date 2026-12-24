@@ -35,7 +35,8 @@ const OWN_CHECK: &str =
 const OWN_JSON: &str = "the client writes the JSON itself, so it cannot send this body";
 const OWN_LIMIT: &str = "the client refuses this input before it sends it";
 const OWN_TYPE: &str = "the client always sends the type of a decimal or a float in its right form";
-/// [`the_client_refuses_a_wrong_id_itself`] sends these.
+/// [`the_client_refuses_these_cases_itself`] sends these, and those with [`OWN_ID`].
+const OWN_EXPECTED: &str = "the client refuses an empty `expected` before it sends it";
 const OWN_ID: &str = "the client refuses this id before it sends it";
 const NUMBER_ID: &str = "an id is an integer here, so it cannot have a zero in front";
 const NO_KEY: &str = "the client sends no Idempotency-Key";
@@ -83,6 +84,7 @@ const SKIPPED: &[(&str, &str, &[&str])] = &[
         ],
     ),
     ("connection", OWN_JSON, &["the role comes before the body"]),
+    ("expected", OWN_EXPECTED, &["old values: no field"]),
     (
         "export",
         NO_CALL,
@@ -921,9 +923,10 @@ fn each_file_and_each_case_is_known() {
 }
 
 #[test]
-fn the_client_refuses_a_wrong_id_itself() {
+fn the_client_refuses_these_cases_itself() {
     let server = Server::start(|request| Reply::json(request, SAVED));
-    for (file, _, names) in SKIPPED.iter().filter(|(_, reason, _)| *reason == OWN_ID) {
+    let is_refused = |reason: &str| [OWN_EXPECTED, OWN_ID].contains(&reason);
+    for (file, _, names) in SKIPPED.iter().filter(|(_, reason, _)| is_refused(reason)) {
         let content = read_json(&format!("{file}.json"));
         for case in list(&content["cases"]).iter().filter(|case| names.contains(&name(case))) {
             let error = send(&server.client(), case).unwrap_err();

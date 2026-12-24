@@ -10,7 +10,8 @@ use std::time::Duration;
 
 use common::{CHECK, EMPTY_QUERY, Reply, Request, SAVED, Server};
 use lobsterdb::{
-    Change, Client, Error, HistoryRequest, Kind, Query, Record, Value, WriteOptions, WriteResult,
+    Change, Client, Error, HistoryRequest, Json, Kind, Query, Record, Value, WriteOptions,
+    WriteResult,
 };
 
 const CHANGED: &str = r#"{"error":{"code":"record_changed","message":"private text","hint":"private hint","position":1}}"#;
@@ -503,6 +504,83 @@ fn another_change_cannot_have_expected_values() {
         assert_hides(&error, &["mark"]);
     }
     assert!(server.requests().is_empty());
+}
+
+/// An update or another operation with any value as `expected`.
+fn operation(op: &str, expected: Value) -> Change {
+    let members = [("collection", "bills".into()), ("id", 7.into()), ("expected", expected)];
+    Change::operation(op, members)
+}
+
+fn json(text: &str) -> Value {
+    Json::parse(text).unwrap().into()
+}
+
+#[test]
+fn expected_values_need_at_least_one_field() {
+    let server = Server::with_json(SAVED);
+    let (db, none) = (server.client(), WriteOptions::new());
+    let new = || Record::from([("status", "mark-new".into())]);
+    let old = || Record::from([("status", "mark-old".into())]);
+    let mut writes = vec![
+        vec![Change::update("bills", 7, new()).expected(Record::new())],
+        vec![Change::delete("bills", 7).expected(Record::new())],
+        // One wrong change stops all of them.
+        vec![
+            Change::update("bills", 7, new()).expected(old()),
+            Change::delete("bills", 8).expected(Record::new()),
+        ],
+        vec![
+            Change::update("bills", 7, new()).expected(old()),
+            operation("delete", json("{ }")),
+            Change::delete("bills", 9),
+        ],
+    ];
+    let texts =
+        ["{}", "{ }", " {\n\t} ", "null", " null ", "[]", "[{\"a\":1}]", "\"mark\"", "7", "true"];
+    let mut values: Vec<Value> = texts.into_iter().map(json).collect();
+    values.extend([
+        Record::new().into(),
+        Value::Null,
+        Value::List(Vec::new()),
+        vec![old()].into(),
+        "mark".into(),
+        7.into(),
+        true.into(),
+    ]);
+    for value in values {
+        writes.push(vec![operation("update", value.clone())]);
+        writes.push(vec![operation("delete", value)]);
+    }
+    for (index, changes) in writes.iter().enumerate() {
+        for error in
+            [db.write(changes, &none).unwrap_err(), db.dry_run(changes, &none).unwrap_err()]
+        {
+            assert_eq!((error.kind(), error.status()), (Kind::Request, None), "{index}: {error}");
+            let text = error.to_string();
+            assert!(text.contains("`expected`") && text.contains("at least one field"), "{text}");
+            assert!(text.ends_with("nothing was sent"), "{text}");
+            assert_hides(&error, &["mark"]);
+        }
+    }
+    assert!(server.requests().is_empty());
+}
+
+#[test]
+fn null_is_an_expected_value_of_a_field() {
+    let server = Server::with_json(SAVED);
+    let null = || Record::from([("note", Value::Null)]);
+    let changes = [
+        Change::delete("bills", 7).expected(null()),
+        operation("delete", null().into()),
+        operation("delete", json(r#"{"note":null}"#)),
+    ];
+    for change in changes {
+        server.client().write(&[change], &WriteOptions::new()).unwrap();
+    }
+    let sent = sent(&server, "/v1/write");
+    assert_eq!(sent.len(), 3);
+    assert!(sent.iter().all(|body| body.contains(r#""expected":{"note":null}"#)), "{sent:?}");
 }
 
 #[test]

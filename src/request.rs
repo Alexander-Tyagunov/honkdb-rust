@@ -248,9 +248,11 @@ impl Change {
     /// Saves an update or a delete only when the record still has these values. Otherwise the write saves
     /// nothing, and the error is [`Kind::RecordChanged`](crate::Kind::RecordChanged).
     ///
-    /// Give values that you read before. The server compares only these fields, and it refuses an empty record,
-    /// a computed field, and fields with the type `file` or `json`. Do not send the same change again after
-    /// `RecordChanged`: read the record again first.
+    /// Give values that you read before, of at least one field. With an empty record, the write is an error and
+    /// nothing is sent. [`Value::Null`] for a field means that the field was empty.
+    ///
+    /// The server compares only these fields, and it refuses a computed field, and fields with the type `file` or
+    /// `json`. Do not send the same change again after `RecordChanged`: read the record again first.
     ///
     /// ```
     /// use lobsterdb::{Change, Record};
@@ -289,6 +291,11 @@ impl Change {
             if name == "op" {
                 return Err(Error::refuse("a member cannot have the name op"));
             }
+            if name == "expected" && !has_fields(value) {
+                return Err(Error::refuse(
+                    "`expected` must be an object with at least one field, nothing was sent",
+                ));
+            }
             let number = match (name.as_str(), value) {
                 ("id" | "change", _) => Some(value),
                 ("record" | "expected", Value::Record(fields)) => fields.get("id"),
@@ -303,6 +310,23 @@ impl Change {
         }
         object.end();
         Ok(())
+    }
+}
+
+/// Tells if a value is an object with at least one member. The value of the member can be null.
+fn has_fields(value: &Value) -> bool {
+    match value {
+        Value::Record(fields) => !fields.is_empty(),
+        Value::Json(json) => {
+            let clock = Clock::unlimited();
+            let mut has_member = false;
+            Raw::new(json.as_str(), &clock).members(|_, _| {
+                has_member = true;
+                true
+            });
+            has_member
+        }
+        _ => false,
     }
 }
 

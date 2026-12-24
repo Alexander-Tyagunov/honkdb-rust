@@ -21,7 +21,7 @@ The tests are written for this version of LobsterDB. They have not run with it y
 | SHA-256 of the program for the tests | `e567106c57c2d43e0b3fa7e43d6995d3e8ff5a0b7df89d271cbd78ee6715560e` |
 | Shared cases of the API | 1.3, from the same commit |
 
-`conformance/` has an unchanged copy of these cases and of `openapi.yaml`. `tests/conformance.rs` runs 108 of the 287
+`conformance/` has an unchanged copy of these cases and of `openapi.yaml`. `tests/conformance.rs` runs 107 of the 287
 cases. It lists each of the others with the reason, in most cases because the client has no call for the route or
 sends no `Idempotency-Key`.
 
@@ -54,6 +54,11 @@ A result can have 0 in a column of the type `int`, also when the column has the 
 The client refuses the id 0 and an id with a zero in front before it sends them, also in `Param::link` and `FilePlace`.
 Only a `HistoryRequest` can have the id 0, and the server finds nothing for it. So 11 shared cases do not run with a
 server. `OWN_ID` in `tests/conformance.rs` has their names, and a test shows that the client refuses each of them.
+
+### Expected values
+
+The client refuses an `expected` without a field before it sends it. So the shared case "old values: no field" does not
+run with a server. The same test shows that the client refuses it.
 
 ### Levels
 

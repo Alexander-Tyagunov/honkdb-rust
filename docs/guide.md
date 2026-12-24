@@ -147,6 +147,9 @@ When a record has other values now, the server saves nothing of the write. The e
 `error.position()` is the number of the change, starting with 1. Read the records again and decide again. Do not send
 the same write again.
 
+`expected` needs at least one field: with an empty record or null in its place, the client sends nothing and returns an
+error. A field in it can be null, which means that the field was empty.
+
 Without `expected`, an update means "set this, whatever is there".
 
 ## Write
