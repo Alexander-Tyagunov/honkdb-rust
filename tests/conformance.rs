@@ -732,7 +732,7 @@ fn names() -> BTreeSet<String> {
 
 fn sha256(name: &str) -> String {
     // The client has this function already, so the tests need no other crate for it.
-    let suite = rustls::crypto::ring::cipher_suite::TLS13_AES_128_GCM_SHA256.tls13().unwrap();
+    let suite = rustls::crypto::aws_lc_rs::cipher_suite::TLS13_AES_128_GCM_SHA256.tls13().unwrap();
     let sum = suite.common.hash_provider.hash(&fs::read(folder().join(name)).unwrap());
     sum.as_ref().iter().map(|byte| format!("{byte:02x}")).collect()
 }

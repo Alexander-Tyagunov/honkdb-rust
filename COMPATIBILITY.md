@@ -52,6 +52,8 @@ run.
 | To use the client | 1.85 or later |
 | To run its tests | 1.88 or later |
 
+The build also needs a C compiler, for `aws-lc-rs`.
+
 The tests need a newer Rust than the client, because of `rcgen` and `time`. A program that uses the client does not get
 these two crates.
 

@@ -11,7 +11,9 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use lobsterdb::{Client, Options};
-use rustls::{HandshakeKind, ProtocolVersion, ServerConfig, ServerConnection, StreamOwned};
+use rustls::{
+    HandshakeKind, NamedGroup, ProtocolVersion, ServerConfig, ServerConnection, StreamOwned,
+};
 
 pub const TOKEN: &str = "test-only-token-7d1f";
 pub const CHECK: &str = "Lobster-Request-Check";
@@ -178,6 +180,8 @@ pub struct Handshake {
     pub protocol: Option<Vec<u8>>,
     pub version: Option<ProtocolVersion>,
     pub kind: Option<HandshakeKind>,
+    /// The key exchange.
+    pub group: Option<NamedGroup>,
 }
 
 type Handler = dyn Fn(&Request) -> Reply + Send + Sync;
@@ -303,6 +307,7 @@ fn serve(state: &State, mut tcp: TcpStream, connection: usize) {
         protocol: session.alpn_protocol().map(<[u8]>::to_vec),
         version: session.protocol_version(),
         kind: session.handshake_kind(),
+        group: session.negotiated_key_exchange_group().map(|group| group.name()),
     });
     answer_all(state, &mut StreamOwned::new(session, tcp), connection);
 }

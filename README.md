@@ -30,6 +30,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+## Build
+
+The build needs a C compiler, because the TLS library `aws-lc-rs` has parts in C. TLS offers a post-quantum key exchange
+and uses it when the server supports it.
+
 ## Documents
 
 - [The guide](docs/guide.md): queries, values, writes, files, errors, connections

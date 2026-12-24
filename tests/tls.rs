@@ -15,9 +15,11 @@ use rcgen::{
     BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
     KeyUsagePurpose, date_time_ymd,
 };
+use rustls::crypto::aws_lc_rs::{self, kx_group};
+use rustls::crypto::{CryptoProvider, SupportedKxGroup};
 use rustls::pki_types::PrivateKeyDer;
 use rustls::version::{TLS12, TLS13};
-use rustls::{HandshakeKind, ProtocolVersion, ServerConfig, SupportedProtocolVersion};
+use rustls::{HandshakeKind, NamedGroup, ProtocolVersion, ServerConfig, SupportedProtocolVersion};
 
 /// A certificate authority of a test.
 struct Authority {
@@ -59,11 +61,17 @@ fn config(
     key: &KeyPair,
     versions: &[&'static SupportedProtocolVersion],
 ) -> ServerConfig {
-    // The client uses the same one, and src/transport.rs tells why.
-    #[allow(deprecated)]
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    config_with(certificate, key, versions, aws_lc_rs::default_provider())
+}
+
+fn config_with(
+    certificate: &rcgen::Certificate,
+    key: &KeyPair,
+    versions: &[&'static SupportedProtocolVersion],
+    provider: CryptoProvider,
+) -> ServerConfig {
     let key = PrivateKeyDer::try_from(key.serialize_der()).unwrap();
-    ServerConfig::builder_with_provider(provider)
+    ServerConfig::builder_with_provider(Arc::new(provider))
         .with_protocol_versions(versions)
         .unwrap()
         .with_no_client_auth()
@@ -108,6 +116,28 @@ fn a_right_certificate_is_accepted() {
             db.close();
             server.wait_until_free();
         }
+    }
+}
+
+#[test]
+fn the_key_exchange_is_a_post_quantum_one_when_the_server_has_it() {
+    let authority = Authority::new();
+    let hybrid: &'static dyn SupportedKxGroup = kx_group::X25519MLKEM768;
+    let classical: &'static dyn SupportedKxGroup = kx_group::X25519;
+    for (groups, version, used) in [
+        (vec![hybrid], &TLS13, NamedGroup::X25519MLKEM768),
+        (vec![hybrid, classical], &TLS13, NamedGroup::X25519MLKEM768),
+        (vec![classical], &TLS13, NamedGroup::X25519),
+        (vec![classical], &TLS12, NamedGroup::X25519),
+    ] {
+        let key = KeyPair::generate().unwrap();
+        let certificate = params("127.0.0.1").signed_by(&key, &authority.issuer).unwrap();
+        let provider = CryptoProvider { kx_groups: groups, ..aws_lc_rs::default_provider() };
+        let server = start(config_with(&certificate, &key, &[version], provider));
+        let db = connect(&server, "127.0.0.1", authority.options());
+        db.query(&Query::new("things")).unwrap();
+        let [handshake] = server.handshakes().try_into().unwrap();
+        assert_eq!(handshake.group, Some(used));
     }
 }
 

@@ -226,8 +226,8 @@ attempts:
   your own authorities in place of those of the system.
 - On Linux, the variables `SSL_CERT_FILE` and `SSL_CERT_DIR` can replace the authorities of the system. The library
   for the certificates reads them. They change nothing with `Options::root_cas`.
-- The key exchange of TLS is not a post-quantum one. Somebody who records the traffic now could perhaps read it
-  with a future quantum computer.
+- With TLS 1.3, the client offers the post-quantum key exchange X25519MLKEM768 and uses it when the server supports it.
+  Otherwise the key exchange is a classical one. Certificates still have classical signatures.
 - Each request has a new random value in `Lobster-Request-Check`, and the client uses an answer only when it has the
   same value. This finds an answer that belongs to another request, for example after an error in a proxy. It does
   not prove who the server is: only TLS does that.
