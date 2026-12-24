@@ -1,0 +1,359 @@
+//! Sends one call: the check of its answer, the repetition of a read, and the meaning of each failure.
+
+use std::io;
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use rustls::crypto::CryptoProvider;
+use zeroize::Zeroizing;
+
+use crate::address::{Address, Token};
+use crate::conn::{Conn, Connector, Pool};
+use crate::error::{Error, Kind};
+use crate::files;
+use crate::http::{Broken, Head, RequestHead};
+use crate::json;
+use crate::options::Options;
+
+const MAX_ERROR_BODY: usize = 64 << 10;
+const MAX_ATTEMPTS: u32 = 3;
+/// The server asks for 5 s. A wrong value must not hold the caller for long.
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(10);
+const FIRST_DELAY: Duration = Duration::from_millis(200);
+/// A longer limit is the same for a program, and it always fits the clock.
+const MAX_LIMIT: Duration = Duration::from_secs(365 * 24 * 3600);
+
+pub(crate) const JSON: &str = "application/json";
+
+/// The header that joins an answer to its request.
+const CHECK: &str = "lobster-request-check";
+/// OPEN: name the first version of the server that sends the header, when it has one.
+const WRONG_CHECK: &str = "the answer does not have the check value of the request. This client needs a \
+    LobsterDB server that supports the header Lobster-Request-Check";
+
+/// One call, and what the client can do when it fails.
+pub(crate) struct Call<'a> {
+    pub op: &'static str,
+    pub method: &'static str,
+    pub path: &'a str,
+    /// Is `None` for a request without a body.
+    pub body: Option<&'a [u8]>,
+    /// The media type of the body, or an empty text.
+    pub sends: &'a str,
+    pub wants: &'static str,
+    /// Is encoded already, or empty.
+    pub file_name: &'a str,
+    pub max: usize,
+    pub limit: Duration,
+    /// It changes nothing, so a lost answer is not an unknown outcome.
+    pub is_read: bool,
+    /// The client can send it again itself.
+    pub can_repeat: bool,
+    /// It needs no token.
+    pub is_public: bool,
+}
+
+/// A complete answer.
+pub(crate) struct Answer {
+    pub head: Head,
+    pub body: Vec<u8>,
+    pub request_id: String,
+}
+
+pub(crate) struct Transport {
+    /// The value of the header `Host`.
+    host: String,
+    token: Token,
+    connector: Connector,
+    pool: Pool,
+    provider: Arc<CryptoProvider>,
+}
+
+/// Tells when another try can help.
+enum Again {
+    Never,
+    /// Another answer came. A second one of these would not be an accident.
+    Once,
+    After(Duration),
+}
+
+struct Failure {
+    error: Error,
+    again: Again,
+}
+
+/// Why the client has no answer that it can use.
+enum Problem {
+    Broken(Broken),
+    WrongCheck,
+    /// An answer to an earlier request, or one answer too many.
+    Late,
+    /// The client refuses the answer for this reason.
+    Refused(&'static str),
+}
+
+impl From<Broken> for Problem {
+    fn from(broken: Broken) -> Self {
+        Problem::Broken(broken)
+    }
+}
+
+impl Transport {
+    pub fn new(address: Address, token: Token, options: Options) -> Result<Self, Error> {
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        Ok(Transport {
+            host: address.authority(),
+            token,
+            connector: Connector::new(address, &provider, options.roots, options.connect)?,
+            pool: Pool::new(options.reuse),
+            provider,
+        })
+    }
+
+    pub fn close_idle(&self) {
+        self.pool.close_idle();
+    }
+
+    /// Sends a call, and sends a read again after a failure that can go away. One limit holds for all of it.
+    pub fn send(&self, call: &Call<'_>) -> Result<Answer, Error> {
+        let start = Instant::now();
+        let end = start.checked_add(call.limit.min(MAX_LIMIT)).unwrap_or(start);
+        let mut had_wrong_answer = false;
+        let mut attempt = 1;
+        loop {
+            let failure = match self.once(call, end) {
+                Ok(answer) => return Ok(answer),
+                Err(failure) => failure,
+            };
+            let least = match failure.again {
+                Again::After(least) => least,
+                Again::Once if !had_wrong_answer => {
+                    had_wrong_answer = true;
+                    Duration::ZERO
+                }
+                Again::Once | Again::Never => return Err(failure.error),
+            };
+            let delay = least + self.random_delay(attempt);
+            let is_in_time = end.saturating_duration_since(Instant::now()) > delay;
+            if !call.can_repeat || attempt == MAX_ATTEMPTS || !is_in_time {
+                return Err(failure.error);
+            }
+            thread::sleep(delay);
+            attempt += 1;
+        }
+    }
+
+    /// Many clients of one busy server must not come back at the same moment.
+    fn random_delay(&self, attempt: u32) -> Duration {
+        let mut bytes = [0; 2];
+        // Without a random number, the delay is only less good.
+        let _ = self.provider.secure_random.fill(&mut bytes);
+        FIRST_DELAY * (1 << attempt) * u32::from(u16::from_le_bytes(bytes)) / u32::from(u16::MAX)
+    }
+
+    /// Makes the value that only the answer to this request has.
+    fn new_check(&self) -> Option<String> {
+        let mut bytes = [0; 16];
+        self.provider.secure_random.fill(&mut bytes).ok()?;
+        Some(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+    }
+
+    /// Sends a call one time.
+    fn once(&self, call: &Call<'_>, end: Instant) -> Result<Answer, Failure> {
+        let not_sent = |broken| {
+            let Failure { error, again } = self.failure(call, Problem::Broken(broken));
+            Failure { error: error.not_sent(), again }
+        };
+        let Some(check) = self.new_check() else {
+            let error = Error::new(Kind::Connection, call.op, "the system gives no random numbers");
+            return Err(Failure { error: error.not_sent(), again: Again::Never });
+        };
+        let head =
+            self.head(call, &check).map_err(|error| Failure { error, again: Again::Never })?;
+        let mut lease = self.pool.take(end).map_err(|error| not_sent(Broken::Io(error)))?;
+        let (mut conn, is_reused) = match lease.conn.take() {
+            Some(conn) => (conn, true),
+            None => (self.connector.connect(end).map_err(not_sent)?, false),
+        };
+
+        // From here on, the server can have a part of the request. So no failure says that nothing was sent,
+        // also when the first byte failed.
+        let sent = conn.send(end, &head, call.body.unwrap_or_default());
+        drop(head);
+        let is_sent = sent.is_ok();
+        // A server can refuse a request before it has read all of it. Its answer tells more than the failure.
+        let received = match (receive(call, &mut conn, &check), sent) {
+            (Err(Problem::Broken(_)), Err(error)) => Err(Problem::Broken(Broken::Io(error))),
+            (Ok(_), _) if is_reused && conn.has_extra() => Err(Problem::Late),
+            (received, _) => received,
+        };
+        let (answer, is_whole) = received.map_err(|problem| {
+            let Failure { error, again } = self.failure(call, problem);
+            Failure { error: if call.is_read { error } else { error.unknown() }, again }
+        })?;
+        if is_sent && is_whole && !answer.head.is_last() && !conn.has_extra() {
+            lease.give_back(conn);
+        }
+        if answer.head.status == 200 { Ok(answer) } else { Err(refused(call, answer)) }
+    }
+
+    fn head(&self, call: &Call<'_>, check: &str) -> Result<Zeroizing<Vec<u8>>, Error> {
+        let mut headers = vec![
+            ("User-Agent", "lobsterdb-rust"),
+            ("Accept", call.wants),
+            ("Lobster-Request-Check", check),
+        ];
+        if !call.sends.is_empty() {
+            headers.push(("Content-Type", call.sends));
+        }
+        if !call.file_name.is_empty() {
+            headers.push(("Lobster-File-Name", call.file_name));
+        }
+        RequestHead {
+            method: call.method,
+            path: call.path,
+            host: &self.host,
+            token: (!call.is_public).then_some(&self.token),
+            headers: &headers,
+            length: call.body.map(<[u8]>::len),
+        }
+        .write()
+    }
+
+    /// Makes the error for a missing or wrong answer.
+    fn failure(&self, call: &Call<'_>, problem: Problem) -> Failure {
+        if matches!(problem, Problem::WrongCheck | Problem::Late) {
+            // The other connections are perhaps wrong in the same way.
+            self.close_idle();
+        }
+        let (kind, reason, again) = match problem {
+            Problem::WrongCheck => (Kind::Protocol, WRONG_CHECK, Again::Once),
+            Problem::Late => (Kind::Connection, "an answer to another request came", Again::Once),
+            Problem::Refused(reason) => (Kind::Protocol, reason, Again::Never),
+            Problem::Broken(Broken::Malformed) => {
+                (Kind::Protocol, "the answer does not have the form of the server", Again::Never)
+            }
+            Problem::Broken(Broken::TooLarge) => {
+                (Kind::Protocol, "the answer is too large", Again::Never)
+            }
+            Problem::Broken(Broken::Closed) => {
+                (Kind::Connection, "the connection failed", Again::After(Duration::ZERO))
+            }
+            Problem::Broken(Broken::Io(error)) => lost(&error),
+        };
+        Failure { error: Error::new(kind, call.op, reason), again }
+    }
+}
+
+/// The text of another library can have a part of the answer or of the certificate, so it is not used.
+fn lost(error: &io::Error) -> (Kind, &'static str, Again) {
+    use rustls::CertificateError::{NotValidForName, NotValidForNameContext};
+    if let Some(error) = error.get_ref().and_then(|error| error.downcast_ref::<rustls::Error>()) {
+        let reason = match error {
+            rustls::Error::InvalidCertificate(NotValidForName | NotValidForNameContext { .. }) => {
+                "the certificate of the server is for another name"
+            }
+            rustls::Error::InvalidCertificate(_) => "the certificate of the server is not valid",
+            _ => "the TLS connection failed",
+        };
+        return (Kind::Connection, reason, Again::Never);
+    }
+    let again = Again::After(Duration::ZERO);
+    match error.kind() {
+        // The first one is what some systems give for the limit of a socket.
+        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => {
+            (Kind::Timeout, "there is no answer in time", again)
+        }
+        io::ErrorKind::ConnectionRefused => {
+            (Kind::Connection, "no server listens at the address", again)
+        }
+        _ => (Kind::Connection, "the connection failed", again),
+    }
+}
+
+/// Reads the answer to a request. The second part tells if all of its body was read.
+///
+/// The check comes first: before it, nothing of the answer has a meaning, not even its status.
+fn receive(call: &Call<'_>, conn: &mut Conn, check: &str) -> Result<(Answer, bool), Problem> {
+    let head = conn.read_head()?;
+    if head.only(CHECK) != Some(check) {
+        return Err(Problem::WrongCheck);
+    }
+    let request_id = read_request_id(&head);
+    if !request_id.is_empty() && request_id == conn.last_id {
+        return Err(Problem::Late);
+    }
+    conn.last_id.clone_from(&request_id);
+    if head.only("lobster-api-version") != Some("1") {
+        return Err(Problem::Refused("the answer does not come from the API of LobsterDB"));
+    }
+    match head.status {
+        200 => {
+            let kind = head.only("content-type").and_then(files::media_type);
+            if kind.as_deref() != Some(call.wants) || head.has("content-encoding") {
+                return Err(Problem::Refused("the answer is not one of a LobsterDB server"));
+            }
+            let length = head.length.ok_or(Problem::Refused("the answer has no length"))?;
+            let body = conn.read_body(length, call.max)?;
+            Ok((Answer { head, body, request_id }, true))
+        }
+        400.. => {
+            // Without a complete body, the status is still known, but not what it means for a write.
+            let body = head.length.and_then(|length| conn.read_body(length, MAX_ERROR_BODY).ok());
+            let is_whole = body.is_some();
+            Ok((Answer { head, body: body.unwrap_or_default(), request_id }, is_whole))
+        }
+        // Also a redirect: the client follows none.
+        _ => Err(Problem::Refused("the answer has a status that the server does not use")),
+    }
+}
+
+/// Returns nothing for a text of another form, because it can come into a log.
+fn read_request_id(head: &Head) -> String {
+    let is_id =
+        |id: &&str| id.len() == 32 && id.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'));
+    head.only("lobster-request-id").filter(is_id).unwrap_or_default().to_owned()
+}
+
+/// Makes the error for a status from 400 on.
+fn refused(call: &Call<'_>, answer: Answer) -> Failure {
+    let status = answer.head.status;
+    let finish = |error: Error| error.with_status(status, answer.request_id.clone());
+    if json::has_repeated_name(&answer.body) {
+        // Its meaning is not clear, so it does not tell that a write saved nothing.
+        let error = finish(Error::wrong_answer(call.op, &answer.body));
+        return Failure {
+            error: if call.is_read { error } else { error.unknown() },
+            again: Again::Never,
+        };
+    }
+    let mut error =
+        finish(Error::new(kind_of(status), call.op, "the answer has no valid error of the API"));
+    error.add_details(&answer.body);
+    // Only an answer with a code tells that a write saved nothing.
+    let (has_code, is_running) = (error.code().is_some(), error.code() == Some("in_progress"));
+    let saved_nothing = has_code && !is_running && matches!(status, 400..=499 | 503 | 507);
+    if !call.is_read && !saved_nothing {
+        return Failure { error: error.unknown(), again: Again::Never };
+    }
+    let seconds =
+        answer.head.only("retry-after").filter(|text| text.bytes().all(|c| c.is_ascii_digit()));
+    let again = match (status, seconds.and_then(|text| text.parse().ok())) {
+        (429 | 503, Some(seconds)) if has_code => {
+            Again::After(Duration::from_secs(seconds).min(MAX_RETRY_AFTER))
+        }
+        _ => Again::Never,
+    };
+    Failure { error, again }
+}
+
+fn kind_of(status: u16) -> Kind {
+    match status {
+        401 | 403 => Kind::Auth,
+        408 => Kind::Timeout,
+        429 | 503 => Kind::Busy,
+        500.. => Kind::Server,
+        _ => Kind::Request,
+    }
+}

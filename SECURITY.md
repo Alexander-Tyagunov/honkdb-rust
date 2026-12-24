@@ -1,0 +1,22 @@
+# Security
+
+## Report a problem
+
+Open a private report with **Security > Report a vulnerability** on the GitHub page of this repository. Please do
+not open a public issue. Do not add a real token or real data.
+
+There is no release yet, so only the newest commit gets corrections.
+
+## What the client protects
+
+The [guide](docs/guide.md#connections-and-safety) has the rules for connections, TLS and the token, and also what the
+client cannot do. In short:
+
+- An answer can come from an attacker. The client limits its size, its levels and the number of its values, and a
+  wrong answer is an error, not a panic. The crate forbids `unsafe` code of its own.
+- The token goes only to the given address, and over plain http only to this computer. It is in no error, no summary
+  and no log. The client writes no log.
+- A write without a clear answer is an own kind of error, and the client never sends it again itself.
+
+The name and the content of a file, and all values, come from the persons who saved them. Check them before you use
+them as a path, a command or HTML.

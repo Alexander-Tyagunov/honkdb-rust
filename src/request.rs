@@ -1,0 +1,463 @@
+//! What a program sends: queries, changes and their options.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use crate::error::Error;
+use crate::json::{self, ObjectWriter};
+use crate::value::{MAX_REQUEST_DEPTH, Record, Value, is_plain};
+use crate::{Decimal, HistoryRequest};
+
+const MAX_REQUEST: usize = 4 << 20;
+const MAX_PARAMS: usize = 1000;
+const MAX_LIST_ITEMS: usize = 10_000;
+
+/// A query with its limits.
+///
+/// ```
+/// use lobsterdb::{Decimal, Query};
+///
+/// # fn main() -> Result<(), lobsterdb::Error> {
+/// let least: Decimal = "9.90".parse()?;
+/// let query = Query::new("products | where price > $least").param("least", least);
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Clone, Default)]
+#[must_use]
+pub struct Query {
+    text: String,
+    params: BTreeMap<String, Param>,
+    max_rows: u32,
+    zone: String,
+}
+
+impl Query {
+    /// Makes a query from a text in LobsterQuery. Never put a value from a user into the text.
+    pub fn new(text: impl Into<String>) -> Self {
+        Query { text: text.into(), ..Self::default() }
+    }
+
+    /// Sets the value for a name in the text: `"status"` is the name for `$status`. The server puts the
+    /// value in its place after it has read the text, so a value cannot change the query.
+    pub fn param(mut self, name: impl Into<String>, value: impl Into<Param>) -> Self {
+        self.params.insert(name.into(), value.into());
+        self
+    }
+
+    /// Limits the rows of the result. 0 means the default of the server.
+    pub fn max_rows(mut self, rows: u32) -> Self {
+        self.max_rows = rows;
+        self
+    }
+
+    /// Sets the time zone of this query, such as `Europe/Berlin`. The default is that of the database.
+    pub fn zone(mut self, zone: impl Into<String>) -> Self {
+        self.zone = zone.into();
+        self
+    }
+
+    pub(crate) fn body(&self) -> Result<String, Error> {
+        if self.params.len() > MAX_PARAMS {
+            return Err(Error::refuse("a query can have at most 1000 parameters"));
+        }
+        let mut body = String::new();
+        let mut request = ObjectWriter::start(&mut body);
+        json::write_text(request.name("query"), &self.text);
+        if !self.params.is_empty() {
+            let mut params = ObjectWriter::start(request.name("params"));
+            for (name, param) in &self.params {
+                if !is_plain(name) || name.starts_with('$') {
+                    let reason = "the name of a parameter is empty, too long or starts with $";
+                    return Err(Error::refuse(reason));
+                }
+                param.write(params.name(name))?;
+            }
+            params.end();
+        }
+        if self.max_rows > 0 {
+            request.name("max_rows").push_str(&self.max_rows.to_string());
+        }
+        if !self.zone.is_empty() {
+            json::write_text(request.name("zone"), &self.zone);
+        }
+        request.end();
+        check_size(body)
+    }
+}
+
+/// Hides the text and the values.
+impl fmt::Debug for Query {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Query({} bytes, {} params)", self.text.len(), self.params.len())
+    }
+}
+
+/// The value of a parameter.
+///
+/// Most values become one with `into`. Use a function of this type for money, a link, a choice and a list,
+/// because Rust cannot tell these types.
+#[derive(Clone)]
+pub struct Param(Kind);
+
+#[derive(Clone)]
+enum Kind {
+    Value(Value),
+    Typed(String, String),
+    List(Vec<Param>),
+    /// The query gives this error, so that a chain of calls needs no `?` for each value.
+    Wrong(&'static str),
+}
+
+impl Param {
+    /// An amount in a currency such as `EUR`, for a field of the type money.
+    pub fn money(currency: &str, amount: Decimal) -> Self {
+        if currency.len() != 3 || !currency.bytes().all(|c| c.is_ascii_uppercase()) {
+            return Param(Kind::Wrong("a currency has three capital letters, such as EUR"));
+        }
+        Param(Kind::Typed(format!("money {currency}"), amount.to_string()))
+    }
+
+    /// A record of a collection, for a field that links to it.
+    pub fn link(collection: &str, id: i64) -> Self {
+        if !is_plain(collection) || id <= 0 {
+            return Param(Kind::Wrong("a link needs a collection and an id"));
+        }
+        Param(Kind::Typed(format!("link {collection}"), id.to_string()))
+    }
+
+    /// One of the choices of a field. A text works too, when the field tells the type.
+    pub fn choice(name: impl Into<String>) -> Self {
+        Param(Kind::Typed("choice".to_owned(), name.into()))
+    }
+
+    /// A list for `in $name`.
+    pub fn list<T: Into<Param>>(values: impl IntoIterator<Item = T>) -> Self {
+        Param(Kind::List(values.into_iter().map(Into::into).collect()))
+    }
+
+    fn write(&self, out: &mut String) -> Result<(), Error> {
+        match &self.0 {
+            Kind::List(list) if list.len() > MAX_LIST_ITEMS => {
+                Err(Error::refuse("a list can have at most 10,000 values"))
+            }
+            Kind::List(list) => json::write_list(out, list, |out, param| param.write_one(out)),
+            _ => self.write_one(out),
+        }
+    }
+
+    fn write_one(&self, out: &mut String) -> Result<(), Error> {
+        let value = match &self.0 {
+            Kind::Value(value) => value,
+            Kind::Typed(kind, value) => {
+                return write_typed(out, kind, |out| {
+                    json::write_text(out, value);
+                    Ok(())
+                });
+            }
+            Kind::Wrong(reason) => return Err(Error::refuse(*reason)),
+            Kind::List(_) => return Err(Error::refuse("a list cannot be in a list")),
+        };
+        let kind = match value {
+            Value::Null | Value::Bool(_) | Value::Int(_) | Value::String(_) => {
+                return value.write(out, 0);
+            }
+            Value::Float(_) => "float",
+            Value::Decimal(_) => "decimal",
+            Value::Date(_) => "date",
+            Value::Timestamp(_) => "timestamp",
+            Value::Appointment(_) => "appointment",
+            _ => {
+                return Err(Error::refuse(
+                    "a parameter cannot be a file, JSON, a list or a record",
+                ));
+            }
+        };
+        write_typed(out, kind, |out| value.write(out, 0))
+    }
+}
+
+fn write_typed(
+    out: &mut String,
+    kind: &str,
+    write: impl FnOnce(&mut String) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let mut object = ObjectWriter::start(out);
+    json::write_text(object.name("type"), kind);
+    write(object.name("value"))?;
+    object.end();
+    Ok(())
+}
+
+impl From<Value> for Param {
+    fn from(value: Value) -> Self {
+        Param(Kind::Value(value))
+    }
+}
+
+impl<T: Into<Param>> From<Option<T>> for Param {
+    fn from(value: Option<T>) -> Self {
+        value.map_or(Param(Kind::Value(Value::Null)), Into::into)
+    }
+}
+
+impl<T: Into<Param>> From<Vec<T>> for Param {
+    fn from(list: Vec<T>) -> Self {
+        Param::list(list)
+    }
+}
+
+/// Hides the value.
+impl fmt::Debug for Param {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Param")
+    }
+}
+
+/// One operation of a write.
+#[derive(Clone)]
+#[must_use]
+pub struct Change {
+    op: String,
+    args: Record,
+}
+
+impl Change {
+    /// Adds a record.
+    pub fn insert(collection: &str, record: Record) -> Self {
+        Self::operation("insert", [("collection", collection.into()), ("record", record.into())])
+    }
+
+    /// Changes the given fields of a record.
+    pub fn update(collection: &str, id: i64, record: Record) -> Self {
+        let args =
+            [("collection", collection.into()), ("id", id.into()), ("record", record.into())];
+        Self::operation("update", args)
+    }
+
+    /// Removes a record.
+    pub fn delete(collection: &str, id: i64) -> Self {
+        Self::operation("delete", [("collection", collection.into()), ("id", id.into())])
+    }
+
+    /// Takes back an earlier change.
+    pub fn undo(change: i64) -> Self {
+        Self::operation("undo", [("change", change.into())])
+    }
+
+    /// Is any other operation of the server, such as `create_collection`, with its members.
+    pub fn operation(op: impl Into<String>, args: impl Into<Record>) -> Self {
+        Change { op: op.into(), args: args.into() }
+    }
+
+    fn write(&self, out: &mut String) -> Result<(), Error> {
+        if self.op.is_empty() {
+            return Err(Error::refuse("it has no operation"));
+        }
+        let mut object = ObjectWriter::start(out);
+        json::write_text(object.name("op"), &self.op);
+        for (name, value) in &self.args {
+            if name == "op" {
+                return Err(Error::refuse("a member cannot have the name op"));
+            }
+            if matches!(value, Value::Int(id) if *id <= 0) && (name == "id" || name == "change") {
+                return Err(Error::refuse(
+                    "the number of a record or a change must be more than 0",
+                ));
+            }
+            value.write(object.name(name), 0)?;
+        }
+        object.end();
+        Ok(())
+    }
+}
+
+/// Hides the values.
+impl fmt::Debug for Change {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Change")
+    }
+}
+
+/// The optional parts of a write.
+#[derive(Clone, Default)]
+#[must_use]
+pub struct WriteOptions {
+    reason: String,
+}
+
+impl WriteOptions {
+    /// Makes options without a reason.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Tells others in the history why the change was made.
+    pub fn reason(mut self, reason: impl Into<String>) -> Self {
+        self.reason = reason.into();
+        self
+    }
+}
+
+/// Hides the reason.
+impl fmt::Debug for WriteOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("WriteOptions")
+    }
+}
+
+pub(crate) fn write_body(
+    changes: &[Change],
+    options: &WriteOptions,
+    is_dry_run: bool,
+) -> Result<String, Error> {
+    let mut body = String::new();
+    let mut request = ObjectWriter::start(&mut body);
+    json::write_list(
+        request.name("changes"),
+        changes.iter().enumerate(),
+        |out, (index, change)| {
+            change
+                .write(out)
+                .map_err(|error| Error::refuse(format!("change {}: {}", index + 1, error.reason())))
+        },
+    )?;
+    if is_dry_run {
+        request.name("dry_run").push_str("true");
+    }
+    if !options.reason.is_empty() {
+        json::write_text(request.name("reason"), &options.reason);
+    }
+    request.end();
+    check_size(body)
+}
+
+pub(crate) fn history_body(part: &HistoryRequest) -> Result<String, Error> {
+    let mut body = String::new();
+    let mut request = ObjectWriter::start(&mut body);
+    if !part.collection.is_empty() {
+        json::write_text(request.name("collection"), &part.collection);
+    }
+    let numbers = [
+        ("id", part.id),
+        ("change", part.change),
+        ("before", part.before),
+        ("limit", part.limit.into()),
+    ];
+    for (name, number) in numbers {
+        if number < 0 {
+            return Err(Error::refuse("a number of a history request must not be negative"));
+        }
+        if number > 0 {
+            request.name(name).push_str(&number.to_string());
+        }
+    }
+    request.end();
+    check_size(body)
+}
+
+fn check_size(body: String) -> Result<String, Error> {
+    if body.len() > MAX_REQUEST {
+        return Err(Error::refuse("a request can have at most 4 MiB"));
+    }
+    if !json::is_shallow(&body, MAX_REQUEST_DEPTH) {
+        return Err(Error::refuse("a value has too many levels"));
+    }
+    Ok(body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Appointment, Date, FileInfo, Json, NewFile, Timestamp};
+
+    #[test]
+    fn a_query_keeps_each_digit() {
+        let query = Query::new("a\"\n")
+            .param("big", i64::MIN)
+            .param("day", Date::new(2024, 2, 29).unwrap())
+            .param("exact", "12345678901234567890123456789.123456789".parse::<Decimal>().unwrap())
+            .param("float", 0.1)
+            .param("list", vec![1_i64, 2])
+            .param("money", Param::money("EUR", "1.50".parse().unwrap()))
+            .param("none", None::<i64>)
+            .param("on", Param::link("orders", i64::MAX))
+            .param("state", Param::choice("paid"))
+            .param("when", Appointment::new("2027-05-03T09:00", "Europe/Paris"))
+            .max_rows(5)
+            .zone("UTC");
+        let expected = concat!(
+            r#"{"query":"a\"\n","params":{"big":-9223372036854775808,"#,
+            r#""day":{"type":"date","value":"2024-02-29"},"#,
+            r#""exact":{"type":"decimal","value":"12345678901234567890123456789.123456789"},"#,
+            r#""float":{"type":"float","value":0.1},"list":[1,2],"#,
+            r#""money":{"type":"money EUR","value":"1.5"},"none":null,"#,
+            r#""on":{"type":"link orders","value":"9223372036854775807"},"#,
+            r#""state":{"type":"choice","value":"paid"},"#,
+            r#""when":{"type":"appointment","value":"2027-05-03T09:00:00[Europe/Paris]"}},"#,
+            r#""max_rows":5,"zone":"UTC"}"#,
+        );
+        assert_eq!(query.body().unwrap(), expected);
+    }
+
+    #[test]
+    fn a_write_has_each_type_of_value() {
+        let mut file = NewFile::new("a.txt", "abc");
+        file.media_type = "text/plain".to_owned();
+        let record = Record::from([
+            ("a", Json::parse("{\"x\": 1.0000000000000000001}").unwrap().into()),
+            ("b", file.into()),
+            ("c", Timestamp::from_unix_micros(1).unwrap().into()),
+            ("d", 1e300.into()),
+            ("e", vec![true].into()),
+        ]);
+        let changes = [Change::insert("things", record), Change::undo(7)];
+        let options = WriteOptions::new().reason("why");
+        let expected = concat!(
+            r#"{"changes":[{"op":"insert","collection":"things","record":{"a":{"x": 1.0000000000000000001},"#,
+            r#""b":{"name":"a.txt","type":"text/plain","content":"YWJj"},"c":"1970-01-01T00:00:00.000001Z","#,
+            r#""d":1e300,"e":[true]}},{"op":"undo","change":7}],"dry_run":true,"reason":"why"}"#,
+        );
+        assert_eq!(write_body(&changes, &options, true).unwrap(), expected);
+    }
+
+    #[test]
+    fn wrong_input_is_refused_without_its_value() {
+        let one = |value: Value| Change::insert("things", Record::from([("secret", value)]));
+        let deep = (0..70).fold(Value::Null, |value, _| Value::List(vec![value]));
+        let info = FileInfo { name: "secret".to_owned(), media_type: String::new(), size: 1 };
+        for change in [
+            one(f64::NAN.into()),
+            one(f64::INFINITY.into()),
+            one(deep),
+            one(Value::File(info)),
+            one(NewFile::new("secret\u{202e}txt.exe", "").into()),
+            one("secret".repeat(1 << 20).into()),
+            Change::update("things", 0, Record::new()),
+            Change::delete("things", -1),
+            Change::undo(0),
+            Change::operation("", Record::new()),
+            Change::operation("purge", [("op", "secret".into())]),
+        ] {
+            let error = write_body(&[change], &WriteOptions::new(), false).unwrap_err();
+            assert_eq!(error.kind(), crate::Kind::Request);
+            assert!(!format!("{error}{error:?}").contains("secret"), "{error}");
+        }
+        for param in [
+            Param::money("eur", Decimal::default()),
+            Param::link("", 1),
+            Param::link("a", 0),
+            Param::list([Param::list([1])]),
+            Param::list(vec![0; 10_001]),
+            Param::from(Value::List(Vec::new())),
+        ] {
+            assert!(Query::new("").param("a", param).body().is_err());
+        }
+        for name in ["", "$a", "a\n"] {
+            assert!(Query::new("").param(name, 1).body().is_err());
+        }
+        let many = (0..1001).fold(Query::new(""), |query, n| query.param(format!("p{n}"), n));
+        assert!(many.body().is_err());
+        assert!(history_body(&HistoryRequest { id: -1, ..Default::default() }).is_err());
+    }
+}

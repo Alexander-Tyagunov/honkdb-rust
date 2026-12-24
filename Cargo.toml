@@ -1,0 +1,32 @@
+[package]
+name = "lobsterdb"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "The client for a LobsterDB server"
+license = "Apache-2.0"
+repository = "https://github.com/Alexander-Tyagunov/lobsterdb-rust"
+publish = false
+exclude = ["/conformance", "/scripts"]
+
+[dependencies]
+httparse = "1.10.1"
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-platform-verifier = "0.7.1"
+serde = { version = "1.0.230", default-features = false, features = ["std"] }
+serde_json = { version = "1.0.157", default-features = false, features = ["raw_value", "std"] }
+zeroize = "1.9.2"
+
+[dev-dependencies]
+rcgen = { version = "0.14.12", default-features = false, features = ["pem", "ring"] }
+
+[lints.rust]
+missing_docs = "deny"
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+indexing_slicing = "warn"

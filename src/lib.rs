@@ -1,0 +1,55 @@
+//! The client for a LobsterDB server.
+//!
+//! ```no_run
+//! use lobsterdb::{Client, Query};
+//!
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! let db = Client::new("https://db.example.com", &std::env::var("LOBSTER_TOKEN")?)?;
+//! let result = db.query(&Query::new("orders | sort -total | take 10"))?;
+//! println!("{} orders", result.rows.len());
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! The client repeats a read after a broken connection or a busy server. It never repeats a write: when the
+//! answer to a write is lost, the error is [`Kind::UnknownOutcome`].
+//!
+//! It connects only to the given address, uses no proxy, follows no redirect and always checks the
+//! certificate. Plain http works only for this computer.
+//!
+//! Each type with data shows only a summary with `{:?}`, so a log cannot show the data by accident.
+//!
+//! This crate talks to a server. The crate `lobster-core` is another thing: it opens the file of a database
+//! itself, in your own process.
+
+// A test can stop at the first surprise.
+#![cfg_attr(
+    test,
+    allow(clippy::expect_used, clippy::indexing_slicing, clippy::panic, clippy::unwrap_used)
+)]
+
+mod address;
+mod answer;
+mod client;
+mod conn;
+mod error;
+mod files;
+mod http;
+mod json;
+mod options;
+mod request;
+mod time;
+mod transport;
+mod value;
+
+pub use answer::{
+    Backup, Defaults, DryRunResult, History, HistoryEntry, HistoryRequest, QueryResult,
+    RecordChange, State, Stats, WriteResult,
+};
+pub use client::Client;
+pub use error::{Error, Kind};
+pub use files::{File, FileInfo, FilePlace, NewFile};
+pub use options::Options;
+pub use request::{Change, Param, Query, WriteOptions};
+pub use time::{Appointment, Date, Timestamp};
+pub use value::{Decimal, Json, Record, Value};

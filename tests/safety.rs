@@ -1,0 +1,520 @@
+//! Lost, late and wrong answers: what the client repeats, what it reports, and what it never shows.
+#![allow(clippy::expect_used, clippy::indexing_slicing, clippy::panic, clippy::unwrap_used)]
+
+mod common;
+
+use std::collections::HashSet;
+use std::net::TcpListener;
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use common::{CHECK, EMPTY_QUERY, Random, Reply, Request, SAVED, Server, TOKEN};
+use lobsterdb::{
+    Change, Client, Error, FilePlace, HistoryRequest, Kind, NewFile, Options, Query, Record, Value,
+    WriteOptions,
+};
+
+fn query(db: &Client) -> Result<(), Error> {
+    db.query(&Query::new("things")).map(drop)
+}
+
+fn write(db: &Client) -> Result<(), Error> {
+    db.write(&[Change::delete("things", 1)], &WriteOptions::new()).map(drop)
+}
+
+/// The right answer to a call.
+fn good(request: &Request) -> Reply {
+    let body = if request.path == "/v1/write" { SAVED } else { EMPTY_QUERY };
+    Reply::json(request, body)
+}
+
+/// Fails when the text of an error has something that it must not have.
+fn check_text(error: &Error) {
+    let text = format!("{error}{error:?}{error:#?}");
+    for hidden in [TOKEN, "private", "Bearer", "127.0.0.1"] {
+        assert!(!text.contains(hidden), "{text}");
+    }
+}
+
+#[test]
+fn a_lost_read_is_repeated_on_a_new_connection() {
+    let server = Server::start(|request| match request.number {
+        1 | 2 => Reply::nothing(request),
+        _ => good(request),
+    });
+    query(&server.client()).unwrap();
+    assert_eq!((server.requests().len(), server.connections()), (3, 3));
+
+    let server = Server::start(Reply::nothing);
+    let error = query(&server.client()).unwrap_err();
+    assert_eq!(error.kind(), Kind::Connection);
+    assert_eq!(server.requests().len(), 3, "the client stops after three attempts");
+}
+
+#[test]
+fn a_lost_write_is_an_unknown_outcome() {
+    let cut = |request: &Request| {
+        let bytes = good(request).bytes();
+        Reply::raw(request, &bytes[..bytes.len() - 1])
+    };
+    let replies: [fn(&Request) -> Reply; 2] = [Reply::nothing, cut];
+    for reply in replies {
+        let server = Server::start(reply);
+        let db = server.client();
+        let place = FilePlace::new("things", 1, "scan");
+        for error in [
+            write(&db).unwrap_err(),
+            db.upload_file(&place, &NewFile::new("a.txt", "a")).unwrap_err(),
+            db.backup().unwrap_err(),
+        ] {
+            assert_eq!(error.kind(), Kind::UnknownOutcome);
+            check_text(&error);
+        }
+        assert_eq!(server.requests().len(), 3, "no write is repeated");
+    }
+}
+
+#[test]
+fn a_write_without_a_server_is_not_an_unknown_outcome() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    drop(listener);
+    let error = write(&Client::new(&url, TOKEN).unwrap()).unwrap_err();
+    assert_eq!(error.kind(), Kind::Connection);
+    assert!(error.to_string().ends_with("nothing was sent"), "{error}");
+    check_text(&error);
+}
+
+#[test]
+fn a_write_does_not_use_a_connection_that_the_server_closed() {
+    let server = Server::start(|request| good(request).then_close());
+    let db = server.client();
+    for _ in 0..3 {
+        write(&db).unwrap();
+        // The end of the connection needs a moment to arrive.
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(server.connections(), 3);
+}
+
+#[test]
+fn only_a_clear_error_tells_that_a_write_saved_nothing() {
+    for (status, code, for_read, for_write) in [
+        (400, "invalid_request", Kind::Request, Kind::Request),
+        (401, "unauthorized", Kind::Auth, Kind::Auth),
+        (403, "forbidden", Kind::Auth, Kind::Auth),
+        (408, "too_slow", Kind::Timeout, Kind::Timeout),
+        (409, "not_unique", Kind::Request, Kind::Request),
+        (409, "in_progress", Kind::Request, Kind::UnknownOutcome),
+        (429, "too_many_requests", Kind::Busy, Kind::Busy),
+        (500, "internal", Kind::Server, Kind::UnknownOutcome),
+        (503, "busy", Kind::Busy, Kind::Busy),
+        (507, "disk_full", Kind::Server, Kind::Server),
+        (409, "", Kind::Request, Kind::UnknownOutcome),
+        (409, "Not Unique", Kind::Request, Kind::UnknownOutcome),
+        (301, "moved", Kind::Protocol, Kind::UnknownOutcome),
+        (204, "empty", Kind::Protocol, Kind::UnknownOutcome),
+        (100, "go_on", Kind::Protocol, Kind::UnknownOutcome),
+    ] {
+        let server = Server::start(move |request| Reply::error(request, status, code));
+        let db = server.client();
+        let (read, write) = (query(&db).unwrap_err(), write(&db).unwrap_err());
+        assert_eq!((read.kind(), write.kind()), (for_read, for_write), "{status} {code}");
+        assert_eq!(server.requests().len(), 2, "without Retry-After, nothing is repeated");
+        check_text(&read);
+        check_text(&write);
+    }
+}
+
+#[test]
+fn the_text_of_the_server_is_only_in_its_own_place() {
+    let body = r#"{"error":{"code":"bad_query","message":"private text","hint":"private hint","start":2,"end":5,"position":1}}"#;
+    let server = Server::start(move |request| Reply::new(request, 400, "application/json", body));
+    let error = query(&server.client()).unwrap_err();
+    assert_eq!((error.code(), error.status(), error.op()), (Some("bad_query"), Some(400), "query"));
+    assert_eq!((error.server_message(), error.server_hint()), ("private text", "private hint"));
+    assert_eq!((error.span(), error.position()), (Some(2..5), Some(1)));
+    assert_eq!(error.request_id(), Some(format!("{:032x}", 1).as_str()));
+    check_text(&error);
+}
+
+#[test]
+fn a_name_with_two_meanings_does_not_tell_that_nothing_was_saved() {
+    for (names, code) in [
+        (r#""code":"in_progress","Code":"not_unique""#, None),
+        (r#""code":"not_unique","CODE":"in_progress""#, None),
+        (r#""code":"in_progress","code":"not_unique""#, Some("repeated_name")),
+        (r#""code":"not_unique","\u0063ode":"in_progress""#, Some("repeated_name")),
+        (r#""code":"not_unique","new":{"a":1,"\u0061":2}"#, Some("repeated_name")),
+    ] {
+        let body = format!("{{\"error\":{{{names}}}}}");
+        let server =
+            Server::start(move |request| Reply::new(request, 409, "application/json", &*body));
+        let error = write(&server.client()).unwrap_err();
+        assert_eq!((error.kind(), error.code()), (Kind::UnknownOutcome, code), "{names}");
+        assert_eq!(server.requests().len(), 1);
+    }
+}
+
+#[test]
+fn a_busy_server_gets_a_read_again_after_its_time() {
+    let server = Server::start(|request| match request.number {
+        1 => Reply::error(request, 503, "busy").with("Retry-After", "1"),
+        _ => good(request),
+    });
+    let start = Instant::now();
+    query(&server.client()).unwrap();
+    assert!(start.elapsed() >= Duration::from_secs(1));
+    assert_eq!(server.requests().len(), 2);
+
+    let server = Server::start(|request| {
+        Reply::error(request, 429, "too_many_requests").with("Retry-After", "0")
+    });
+    let db = server.client();
+    assert_eq!(write(&db).unwrap_err().kind(), Kind::Busy);
+    assert_eq!(server.requests().len(), 1, "a write is not repeated");
+    assert!(!db.ready().unwrap_or(true));
+    assert_eq!(server.requests().len(), 2, "not ready is an answer");
+    assert_eq!(query(&db).unwrap_err().kind(), Kind::Busy);
+    assert_eq!(server.requests().len(), 5);
+}
+
+#[test]
+fn a_repetition_does_not_go_over_the_time_of_the_call() {
+    let server =
+        Server::start(|request| Reply::error(request, 503, "busy").with("Retry-After", "9"));
+    let db = server.client().with_timeout(Duration::from_secs(2)).unwrap();
+    let start = Instant::now();
+    assert_eq!(query(&db).unwrap_err().kind(), Kind::Busy);
+    assert!(start.elapsed() < Duration::from_secs(2));
+    assert_eq!(server.requests().len(), 1);
+}
+
+/// Each way in which the check of an answer can be wrong.
+fn wrong_checks() -> [fn(&Request, Reply) -> Reply; 5] {
+    [
+        |_, reply| reply.without(CHECK),
+        |_, reply| reply.without(CHECK).with(CHECK, &"0".repeat(32)),
+        |_, reply| reply.without(CHECK).with(CHECK, ""),
+        |request, reply| {
+            let check = request.header(CHECK).unwrap().to_uppercase();
+            reply.without(CHECK).with(CHECK, &format!("{check}0"))
+        },
+        // The same value twice is wrong too.
+        |request, reply| reply.with(CHECK, request.header(CHECK).unwrap()),
+    ]
+}
+
+#[test]
+fn an_answer_without_the_right_check_is_not_used() {
+    for wrong in wrong_checks() {
+        // An error, a busy server and a redirect without the check mean no more than a good answer without it.
+        let replies: [fn(&Request) -> Reply; 4] = [
+            good,
+            |request| Reply::error(request, 409, "not_unique"),
+            |request| Reply::error(request, 503, "busy").with("Retry-After", "9"),
+            |request| Reply::error(request, 429, "too_many_requests").with("Retry-After", "9"),
+        ];
+        for reply in replies {
+            let server = Server::start(move |request| wrong(request, reply(request)));
+            let db = server.client();
+            let start = Instant::now();
+            let read = query(&db).unwrap_err();
+            assert!(start.elapsed() < Duration::from_secs(5), "Retry-After has no meaning");
+            assert_eq!(read.kind(), Kind::Protocol);
+            assert_eq!(server.requests().len(), 2, "a read is repeated one time");
+            assert_eq!(server.connections(), 2, "the connection is not used again");
+            let write = write(&db).unwrap_err();
+            assert_eq!(write.kind(), Kind::UnknownOutcome);
+            assert_eq!(server.requests().len(), 3, "a write is not repeated");
+            for error in [read, write] {
+                assert_eq!((error.status(), error.code(), error.request_id()), (None, None, None));
+                assert_eq!(error.server_message(), "");
+                assert!(error.to_string().contains(CHECK), "{error}");
+                check_text(&error);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_read_gets_the_right_answer_after_a_wrong_one() {
+    let server = Server::start(|request| match request.number {
+        1 => good(request).without(CHECK),
+        _ => good(request),
+    });
+    query(&server.client()).unwrap();
+    assert_eq!((server.requests().len(), server.connections()), (2, 2));
+}
+
+#[test]
+fn each_attempt_has_a_new_check() {
+    let server = Server::start(|request| match request.number % 3 {
+        0 => good(request),
+        _ => Reply::error(request, 503, "busy").with("Retry-After", "0"),
+    });
+    let db = server.client();
+    for _ in 0..3 {
+        query(&db).unwrap();
+    }
+    let requests = server.requests();
+    let checks: HashSet<&str> =
+        requests.iter().map(|request| request.header(CHECK).unwrap()).collect();
+    assert_eq!((requests.len(), checks.len()), (9, 9));
+    for check in checks {
+        assert_eq!(check.len(), 32);
+        assert!(check.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')), "{check}");
+    }
+}
+
+#[test]
+fn the_public_calls_check_their_answers_too() {
+    let server =
+        Server::start(|request| Reply::new(request, 200, "text/plain", "ok").without(CHECK));
+    let db = server.client();
+    assert_eq!(db.health().unwrap_err().kind(), Kind::Protocol);
+    assert_eq!(db.ready().unwrap_err().kind(), Kind::Protocol);
+}
+
+#[test]
+fn an_answer_too_many_is_not_given_to_the_next_call() {
+    let server = Server::start(|request| {
+        let bytes = good(request).bytes();
+        // The connection stays open, so only its extra bytes can tell.
+        Reply::raw(request, [bytes.clone(), bytes].concat()).then_stay()
+    });
+    let db = server.client();
+    for _ in 0..3 {
+        query(&db).unwrap();
+    }
+    assert_eq!(server.connections(), 3);
+}
+
+#[test]
+fn an_answer_with_the_id_of_an_earlier_one_is_refused() {
+    let server = Server::start(|request| {
+        good(request).without("Lobster-Request-Id").with("Lobster-Request-Id", &"a".repeat(32))
+    });
+    let db = server.client();
+    write(&db).unwrap();
+    assert_eq!(write(&db).unwrap_err().kind(), Kind::UnknownOutcome);
+    assert_eq!(server.requests().len(), 2);
+}
+
+#[test]
+fn a_redirect_is_not_followed() {
+    let other = Server::start(good);
+    let url = format!("{}/v1/query", other.url());
+    for status in [301, 302, 303, 307, 308] {
+        let url = url.clone();
+        let server = Server::start(move |request| {
+            Reply::new(request, status, "", "").with("Location", &url)
+        });
+        let db = server.client();
+        assert_eq!(query(&db).unwrap_err().kind(), Kind::Protocol);
+        assert_eq!(write(&db).unwrap_err().kind(), Kind::UnknownOutcome);
+        assert_eq!(server.requests().len(), 2);
+    }
+    assert_eq!(other.connections(), 0);
+}
+
+#[test]
+fn an_answer_that_does_not_come_from_the_api_is_refused() {
+    let changes: [fn(Reply) -> Reply; 6] = [
+        |reply| reply.without("Lobster-Api-Version"),
+        |reply| reply.without("Lobster-Api-Version").with("Lobster-Api-Version", "2"),
+        |reply| reply.with("Lobster-Api-Version", "1"),
+        |reply| reply.without("Content-Type"),
+        |reply| reply.without("Content-Type").with("Content-Type", "text/html"),
+        |reply| reply.with("Content-Encoding", "gzip"),
+    ];
+    for change in changes {
+        let server = Server::start(move |request| change(good(request)));
+        let db = server.client();
+        assert_eq!(query(&db).unwrap_err().kind(), Kind::Protocol);
+        assert_eq!(write(&db).unwrap_err().kind(), Kind::UnknownOutcome);
+        assert_eq!(server.requests().len(), 2);
+    }
+}
+
+#[test]
+fn a_wrong_frame_is_refused() {
+    let changes: [fn(Reply) -> Reply; 6] = [
+        |reply| reply.with("Content-Length", "1").with("Transfer-Encoding", "chunked"),
+        |reply| reply.with("Content-Length", "1").with("Content-Length", "1"),
+        |reply| reply.with("Content-Length", "+1"),
+        |reply| reply.with("Transfer-Encoding", "gzip"),
+        // The client must not wait for these bytes, and not make room for them.
+        |reply| reply.with("Content-Length", "999999999999"),
+        |reply| reply.with("X", &"y".repeat(40_000)),
+    ];
+    for change in changes {
+        let server = Server::start(move |request| change(good(request)));
+        let db = server.client();
+        let start = Instant::now();
+        assert_eq!(query(&db).unwrap_err().kind(), Kind::Protocol);
+        assert_eq!(write(&db).unwrap_err().kind(), Kind::UnknownOutcome);
+        assert!(start.elapsed() < Duration::from_secs(5));
+        assert_eq!(server.requests().len(), 2, "a wrong frame is not repeated");
+    }
+}
+
+#[test]
+fn a_slow_server_does_not_make_the_call_longer() {
+    let slow = |request: &Request| good(request).in_pieces(1, Duration::from_millis(20));
+    let server = Server::start(slow);
+    let options = Options::new().timeout(Duration::from_millis(400)).unwrap();
+    let db = server.client_with(options);
+    let start = Instant::now();
+    assert_eq!(query(&db).unwrap_err().kind(), Kind::Timeout);
+    assert_eq!(write(&db).unwrap_err().kind(), Kind::UnknownOutcome);
+    assert!(start.elapsed() < Duration::from_secs(3), "{:?}", start.elapsed());
+}
+
+#[test]
+fn a_server_that_does_not_read_does_not_make_the_call_longer() {
+    // Nobody accepts the connection, so the system keeps only a part of the body.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let options = Options::new().timeout(Duration::from_millis(400)).unwrap();
+    let db = Client::with_options(&url, TOKEN, options).unwrap();
+    let record = Record::from([("text", "a".repeat(4_000_000).into())]);
+    let start = Instant::now();
+    let error = db.write(&[Change::insert("things", record)], &WriteOptions::new()).unwrap_err();
+    assert_eq!(error.kind(), Kind::UnknownOutcome);
+    assert!(start.elapsed() < Duration::from_secs(3), "{:?}", start.elapsed());
+}
+
+#[test]
+fn a_dry_run_without_its_mark_can_be_a_write() {
+    for body in [
+        SAVED,
+        r#"{"records":[],"more":0}"#,
+        r#"{"dry_run":false,"records":[],"more":0}"#,
+        r#"{"dry_run":true,"committed":true,"records":[],"more":0}"#,
+    ] {
+        let server = Server::with_json(body);
+        let changes = [Change::delete("things", 1)];
+        let error = server.client().dry_run(&changes, &WriteOptions::new()).unwrap_err();
+        assert_eq!(error.kind(), Kind::UnknownOutcome, "{body}");
+        assert_eq!(server.requests().len(), 1);
+    }
+}
+
+#[test]
+fn a_connection_can_be_for_one_call_only() {
+    let server = Server::start(good);
+    let db = server.client_with(Options::new().reuse_connections(false));
+    for _ in 0..3 {
+        query(&db).unwrap();
+    }
+    assert_eq!(server.connections(), 3);
+    server.wait_until_free();
+}
+
+#[test]
+fn many_calls_get_their_own_answers() {
+    let random = Mutex::new(Random(0x2545_F491_4F6C_DD1D));
+    let server = Server::start(move |request| {
+        // The answer has the query of its request.
+        let text = request.text().strip_prefix("{\"query\":").unwrap().strip_suffix('}').unwrap();
+        let body = format!(
+            r#"{{"columns":["a"],"types":["string"],"rows":[[{text}]],"stats":{{"rows":1,"truncated":false}}}}"#
+        );
+        let mut random = random.lock().unwrap();
+        let (size, pause) = (random.next(200) + 1, random.next(300) as u64);
+        Reply::json(request, body).in_pieces(size, Duration::from_micros(pause))
+    });
+    let db = Arc::new(server.client());
+    let threads: Vec<_> = (0..100)
+        .map(|thread| {
+            let db = Arc::clone(&db);
+            thread::spawn(move || {
+                for call in 0..10 {
+                    let text = format!("{thread}-{call}-{}", "x".repeat(thread * 7));
+                    let result = db.query(&Query::new(text.as_str())).unwrap();
+                    assert_eq!(result.rows, [[Value::from(text)]]);
+                }
+            })
+        })
+        .collect();
+    for thread in threads {
+        thread.join().unwrap();
+    }
+    assert_eq!(server.requests().len(), 1000);
+    assert!(server.connections() <= 64, "{}", server.connections());
+    db.close();
+    server.wait_until_free();
+    // The client can still be used.
+    db.query(&Query::new("again")).unwrap();
+    drop(db);
+    server.wait_until_free();
+}
+
+#[test]
+fn plain_http_is_only_for_this_computer() {
+    for url in ["http://db.example.com", "http://10.0.0.1:7600", "http://localhost.example.com"] {
+        let error = Client::new(url, TOKEN).unwrap_err();
+        assert_eq!(error.kind(), Kind::Config);
+        check_text(&error);
+    }
+    let error = Client::new("https://ann:private@db.example.com", TOKEN).unwrap_err();
+    check_text(&error);
+    for token in ["", "private\r\nX: y", "private token", "privaté"] {
+        let error = Client::new("https://db.example.com", token).unwrap_err();
+        assert_eq!(error.kind(), Kind::Config);
+        check_text(&error);
+    }
+}
+
+#[test]
+fn no_summary_shows_data() {
+    let server = Server::with_json(concat!(
+        r#"{"columns":["private"],"types":["string"],"rows":[["private"]],"#,
+        r#""stats":{"plan":"private","rows":1,"truncated":false}}"#,
+    ));
+    let db = server.client();
+    let ask = Query::new("private").param("private", "private").zone("private");
+    let result = db.query(&ask).unwrap();
+    let record = Record::from([("private", "private".into())]);
+    let change = Change::insert("private", record.clone());
+    let options = WriteOptions::new().reason("private");
+    let place = FilePlace::new("private", 1, "private");
+    let part = HistoryRequest { collection: "private".to_owned(), ..Default::default() };
+    let file = NewFile::new("private", "private");
+    let text = format!(
+        "{db:?}{:?}{ask:?}{result:?}{record:?}{change:?}{options:?}{place:?}{part:?}{file:?}{:?}",
+        Options::new(),
+        result.stats,
+    );
+    assert!(!text.contains("private") && !text.contains(TOKEN), "{text}");
+    assert!(!text.contains("127.0.0.1"), "{text}");
+}
+
+/// The other test runs this one in a new process, because the variables belong to the whole process.
+#[test]
+#[ignore = "only for proxy_variables_have_no_effect"]
+fn call_with_proxy_variables() {
+    if let Ok(url) = std::env::var("LOBSTER_TEST_URL") {
+        query(&Client::new(&url, TOKEN).unwrap()).unwrap();
+    }
+}
+
+#[test]
+fn proxy_variables_have_no_effect() {
+    let server = Server::start(good);
+    let proxy = Server::start(good);
+    let names =
+        ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"];
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "call_with_proxy_variables"])
+        .env_clear()
+        .envs(names.map(|name| (name, proxy.url())))
+        .env("LOBSTER_TEST_URL", server.url())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+    assert_eq!((server.requests().len(), proxy.connections()), (1, 0));
+}

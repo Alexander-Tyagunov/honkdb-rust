@@ -1,2 +1,51 @@
 # LobsterDB for Rust
-A client for a LobsterDB server. There is no release yet.
+
+A client for a [LobsterDB](https://github.com/Alexander-Tyagunov/LobsterDB) server. It has blocking calls and
+needs no async runtime.
+
+There is no release yet, and the names can change until then. The crate is not on crates.io.
+
+This crate talks to a server over HTTP. The crate `lobster-core` is another thing: it opens the file of a
+database itself, in your own process. Use this crate when several programs or computers share the data.
+
+## Example
+
+Make a token with the role `read`. Put it into the variable `LOBSTER_TOKEN` from your secret store, and the
+address of the server into `LOBSTER_URL`. The client itself does not read variables.
+
+```rust
+use lobsterdb::{Client, Decimal, Query};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let db = Client::new(&std::env::var("LOBSTER_URL")?, &std::env::var("LOBSTER_TOKEN")?)?;
+    let least: Decimal = "5.00".parse()?;
+    let text = "products | where price > $least | sort -price | select name, price";
+    let result = db.query(&Query::new(text).param("least", least))?;
+    for record in result.records()? {
+        if let (Some(name), Some(price)) = (record.get("name"), record.get("price")) {
+            println!("{} {}", name.as_str().unwrap_or("?"), price.as_decimal().unwrap_or_default());
+        }
+    }
+    Ok(())
+}
+```
+
+## Documents
+
+- [The guide](docs/guide.md): queries, values, writes, files, errors, connections
+- [Compatibility](COMPATIBILITY.md): servers, versions of Rust, and what is not tested
+- [Security](SECURITY.md): how to report a problem
+- [Changes](CHANGELOG.md)
+
+## Tests
+
+`scripts/check.sh` runs all checks. It needs the path of the program `lobster`, and it installs and loads
+nothing:
+
+```bash
+scripts/check.sh ../LobsterDB/target/release/lobster
+```
+
+## License
+
+[Apache 2.0](LICENSE)

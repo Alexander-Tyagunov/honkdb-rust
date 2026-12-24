@@ -1,0 +1,241 @@
+//! The one error type, and what a program can do about each kind of it.
+
+use std::borrow::Cow;
+use std::fmt;
+use std::ops::Range;
+
+use crate::json;
+
+/// What a program can do about an [`Error`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Kind {
+    /// An option, the address or the token is not valid.
+    Config,
+    /// There is no connection, or it broke.
+    Connection,
+    /// There was no answer in time.
+    Timeout,
+    /// The server does not accept the token, or its role does not permit the call.
+    Auth,
+    /// The client or the server refused the input. Nothing was saved.
+    Request,
+    /// The server has no place for the call now.
+    Busy,
+    /// The server failed.
+    Server,
+    /// The answer is not one of a LobsterDB server, is cut, is too large, or belongs to another request.
+    Protocol,
+    /// A write was sent, but there is no clear answer. It can be saved. Look at the data before you send
+    /// it again. The client never sends it again itself.
+    UnknownOutcome,
+}
+
+impl Kind {
+    fn name(self) -> &'static str {
+        match self {
+            Kind::Config => "config",
+            Kind::Connection => "connection",
+            Kind::Timeout => "timeout",
+            Kind::Auth => "auth",
+            Kind::Request => "request",
+            Kind::Busy => "busy",
+            Kind::Server => "server",
+            Kind::Protocol => "protocol",
+            Kind::UnknownOutcome => "unknown outcome",
+        }
+    }
+}
+
+/// Each error of this crate.
+///
+/// Its text has the operation, the status, the code and a fixed reason of this crate. It never has a value,
+/// a token, an address or a text of the server.
+#[derive(Clone)]
+pub struct Error(Box<Parts>);
+
+#[derive(Clone)]
+struct Parts {
+    kind: Kind,
+    op: &'static str,
+    status: Option<u16>,
+    code: String,
+    request_id: String,
+    reason: Cow<'static, str>,
+    server: ServerText,
+}
+
+#[derive(Clone, Default)]
+struct ServerText {
+    message: String,
+    hint: String,
+    span: Option<Range<usize>>,
+    position: Option<usize>,
+}
+
+impl Error {
+    pub(crate) fn new(kind: Kind, op: &'static str, reason: impl Into<Cow<'static, str>>) -> Self {
+        Error(Box::new(Parts {
+            kind,
+            op,
+            status: None,
+            code: String::new(),
+            request_id: String::new(),
+            reason: reason.into(),
+            server: ServerText::default(),
+        }))
+    }
+
+    /// The input is wrong, and nothing was sent.
+    pub(crate) fn refuse(reason: impl Into<Cow<'static, str>>) -> Self {
+        Self::new(Kind::Request, "", reason)
+    }
+
+    pub(crate) fn config(reason: &'static str) -> Self {
+        Self::new(Kind::Config, "", reason)
+    }
+
+    pub(crate) fn protocol(op: &'static str, reason: &'static str) -> Self {
+        Self::new(Kind::Protocol, op, reason)
+    }
+
+    /// The answer to a call is not valid. The code is the only one that comes from this crate.
+    pub(crate) fn wrong_answer(op: &'static str, body: &[u8]) -> Self {
+        let mut error = Self::protocol(op, "the answer is not one of a LobsterDB server");
+        if json::has_repeated_name(body) {
+            error.0.code = "repeated_name".to_owned();
+            error.0.reason = Cow::Borrowed("a name is there twice in the answer");
+        }
+        error
+    }
+
+    pub(crate) fn with_status(mut self, status: u16, request_id: String) -> Self {
+        self.0.status = Some(status);
+        self.0.request_id = request_id;
+        self
+    }
+
+    /// Makes the error of a write that was sent. It keeps the rest, such as the status.
+    pub(crate) fn unknown(mut self) -> Self {
+        self.0.kind = Kind::UnknownOutcome;
+        self
+    }
+
+    /// Tells that the call reached no server, so nothing can be saved.
+    pub(crate) fn not_sent(mut self) -> Self {
+        self.0.reason.to_mut().push_str(", nothing was sent");
+        self
+    }
+
+    /// Reads the error of the API. Without a code it is not one, and nothing changes.
+    pub(crate) fn add_details(&mut self, body: &[u8]) {
+        let Some((code, server)) = read_details(body) else { return };
+        self.0.code = code;
+        self.0.server = server;
+        self.0.reason = Cow::Borrowed("");
+    }
+
+    pub(crate) fn reason(&self) -> &str {
+        &self.0.reason
+    }
+
+    /// What a program can do about the error.
+    pub fn kind(&self) -> Kind {
+        self.0.kind
+    }
+
+    /// The call, such as `"query"`. It is empty when the client refused the input.
+    pub fn op(&self) -> &'static str {
+        self.0.op
+    }
+
+    /// The HTTP status, when an answer came.
+    pub fn status(&self) -> Option<u16> {
+        self.0.status
+    }
+
+    /// The reason for programs, such as `"not_unique"`. The server can have codes that are not in its
+    /// documentation yet. The code `"repeated_name"` comes from this crate: an object of the answer has a name
+    /// twice, so its meaning is not clear.
+    pub fn code(&self) -> Option<&str> {
+        Some(self.0.code.as_str()).filter(|code| !code.is_empty())
+    }
+
+    /// Finds the request in the log of the server.
+    pub fn request_id(&self) -> Option<&str> {
+        Some(self.0.request_id.as_str()).filter(|id| !id.is_empty())
+    }
+
+    /// The text of the server, or an empty text. It can have names of collections, fields and choices, and
+    /// names from the request. Do not log it or show it to other persons.
+    pub fn server_message(&self) -> &str {
+        &self.0.server.message
+    }
+
+    /// How to correct the input, or an empty text. It can have data, as [`Error::server_message`].
+    pub fn server_hint(&self) -> &str {
+        &self.0.server.hint
+    }
+
+    /// The bytes of the text of the query that are wrong. The numbers come from the server: use
+    /// `str::get`, which does not panic.
+    pub fn span(&self) -> Option<Range<usize>> {
+        self.0.server.span.clone()
+    }
+
+    /// The number of the change that is the reason, starting with 1.
+    pub fn position(&self) -> Option<usize> {
+        self.0.server.position
+    }
+}
+
+fn read_details(body: &[u8]) -> Option<(String, ServerText)> {
+    let answer = json::read_answer(body, &[])?;
+    let error = json::read_object(answer.get("error")?, &[])?;
+    let code = error.text("code")?;
+    let number = |name| error.get(name).and_then(|raw| raw.parse::<usize>().ok());
+    let span = match (number("start"), number("end")) {
+        (Some(start), Some(end)) if start <= end => Some(start..end),
+        _ => None,
+    };
+    is_code(&code).then(|| {
+        let position = number("position").filter(|position| *position > 0);
+        let message = error.text("message").unwrap_or_default();
+        let hint = error.text("hint").unwrap_or_default();
+        (code, ServerText { message, hint, span, position })
+    })
+}
+
+/// Accepts only letters and `_`, because the code is in the text of an error.
+fn is_code(text: &str) -> bool {
+    (1..=40).contains(&text.len()) && text.bytes().all(|c| c.is_ascii_lowercase() || c == b'_')
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let parts = &self.0;
+        write!(f, "lobsterdb: {}", parts.kind.name())?;
+        if !parts.op.is_empty() {
+            write!(f, ": {}", parts.op)?;
+        }
+        if let Some(status) = parts.status {
+            write!(f, ": status {status}")?;
+        }
+        if !parts.code.is_empty() {
+            write!(f, ", code {}", parts.code)?;
+        }
+        if !parts.reason.is_empty() {
+            write!(f, ": {}", parts.reason)?;
+        }
+        Ok(())
+    }
+}
+
+/// Shows the same text as `Display`, so that `unwrap` and `{:?}` cannot show the text of the server.
+impl fmt::Debug for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
+    }
+}
+
+impl std::error::Error for Error {}

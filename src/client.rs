@@ -1,0 +1,235 @@
+//! The calls of the API.
+
+use std::fmt;
+use std::panic::{self, AssertUnwindSafe};
+use std::sync::Arc;
+use std::time::Duration;
+
+use crate::address::{Address, Token};
+use crate::answer::{
+    self, Backup, DryRunResult, History, HistoryRequest, QueryResult, WriteResult,
+};
+use crate::error::{Error, Kind};
+use crate::files::{self, File, FilePlace, NewFile};
+use crate::options::{self, Options};
+use crate::request::{self, Change, Query, WriteOptions};
+use crate::transport::{Answer, Call, JSON, Transport};
+
+/// The server stops at 16 MiB.
+const MAX_ANSWER: usize = 17 << 20;
+const MAX_FILE: usize = 25 << 20;
+const MAX_STATUS: usize = 1 << 10;
+const TEXT: &str = "text/plain";
+const BYTES: &str = "application/octet-stream";
+
+/// Talks to one server.
+///
+/// Make one client and use it for the life of the program. Several threads can use it at the same time. A clone
+/// uses the same connections.
+#[derive(Clone)]
+pub struct Client {
+    transport: Arc<Transport>,
+    call: Duration,
+    file: Duration,
+}
+
+impl Client {
+    /// Makes a client with the usual settings. It does not connect yet.
+    ///
+    /// The address is `https://HOST[:PORT]`, or `http://` with `127.0.0.1`, `[::1]` or `localhost`. The client
+    /// connects to `localhost` as `127.0.0.1`, never `::1`.
+    pub fn new(address: &str, token: &str) -> Result<Self, Error> {
+        Self::with_options(address, token, Options::new())
+    }
+
+    /// Makes a client with other settings.
+    pub fn with_options(address: &str, token: &str, options: Options) -> Result<Self, Error> {
+        let (address, token) = (Address::parse(address)?, Token::new(token)?);
+        let (call, file) = (options.call, options.file);
+        Ok(Client { transport: Arc::new(Transport::new(address, token, options)?), call, file })
+    }
+
+    /// Returns a client with the same connections and another time for each call, for example a shorter one.
+    pub fn with_timeout(&self, time: Duration) -> Result<Self, Error> {
+        let time = options::more_than_zero(time)?;
+        Ok(Client { transport: Arc::clone(&self.transport), call: time, file: time })
+    }
+
+    /// Closes the connections that no call uses. The drop of the last clone does this too.
+    pub fn close(&self) {
+        self.transport.close_idle();
+    }
+
+    /// Returns the collections and their fields as text for people and agents.
+    pub fn describe(&self) -> Result<String, Error> {
+        let answer = self
+            .transport
+            .send(&Call { can_repeat: true, ..self.get("describe", "/v1/describe") })?;
+        String::from_utf8(answer.body)
+            .map_err(|_| Error::protocol("describe", "the answer is not one of a LobsterDB server"))
+    }
+
+    /// Runs a query.
+    pub fn query(&self, query: &Query) -> Result<QueryResult, Error> {
+        let body = query.body()?;
+        let call =
+            Call { is_read: true, can_repeat: true, ..self.post("query", "/v1/query", &body) };
+        read(&call, self.transport.send(&call)?, answer::read_query)
+    }
+
+    /// Saves all changes, or none of them. It returns when they are on the disk.
+    pub fn write(&self, changes: &[Change], options: &WriteOptions) -> Result<WriteResult, Error> {
+        let body = request::write_body(changes, options, false)?;
+        let call = self.post("write", "/v1/write", &body);
+        read(&call, self.transport.send(&call)?, |body, id| {
+            answer::read_write(body, id, changes.len())
+        })
+    }
+
+    /// Checks the changes and shows what they would do. It saves nothing.
+    pub fn dry_run(
+        &self,
+        changes: &[Change],
+        options: &WriteOptions,
+    ) -> Result<DryRunResult, Error> {
+        let body = request::write_body(changes, options, true)?;
+        let call = Call { is_read: true, ..self.post("dry run", "/v1/write", &body) };
+        let answer = self.transport.send(&call)?;
+        if !answer::is_dry_run(&answer.body) {
+            return Err(Error::wrong_answer(call.op, &answer.body).unknown());
+        }
+        read(&call, answer, answer::read_dry_run)
+    }
+
+    /// Shows who changed what. It needs a token with the role `write`.
+    pub fn history(&self, part: &HistoryRequest) -> Result<History, Error> {
+        let body = request::history_body(part)?;
+        let call =
+            Call { is_read: true, can_repeat: true, ..self.post("history", "/v1/history", &body) };
+        read(&call, self.transport.send(&call)?, |body, id| answer::read_history(body, id, part))
+    }
+
+    /// Saves a file in a record that exists. It returns the number of the change in the history, as
+    /// [`WriteResult::change`].
+    pub fn upload_file(&self, place: &FilePlace, file: &NewFile) -> Result<i64, Error> {
+        let path = place.path()?;
+        file.check_name()?;
+        if file.content.len() > MAX_FILE {
+            return Err(Error::refuse("a file can have at most 25 MiB"));
+        }
+        // The server takes the type from the name when it gets this one.
+        let sends = if file.media_type.is_empty() { BYTES } else { &file.media_type };
+        if files::media_type(sends).is_none() {
+            return Err(Error::refuse("the media type is not valid"));
+        }
+        let call = Call {
+            method: "PUT",
+            body: Some(&file.content),
+            sends,
+            file_name: &files::percent_encode(&file.name),
+            limit: self.file,
+            ..self.post("upload", &path, "")
+        };
+        read(&call, self.transport.send(&call)?, |body, _| answer::read_upload(body))
+    }
+
+    /// Returns the file of a record in memory. It saves nothing: choose the path yourself, and do not make it
+    /// from [`File::name`], which comes from the person who saved the file.
+    pub fn download_file(&self, place: &FilePlace) -> Result<File, Error> {
+        let path = place.path()?;
+        let answer = self.transport.send(&Call {
+            wants: BYTES,
+            max: MAX_FILE,
+            limit: self.file,
+            can_repeat: true,
+            ..self.get("download", &path)
+        })?;
+        let name = answer.head.only("content-disposition").and_then(files::download_name);
+        let name =
+            name.ok_or_else(|| Error::protocol("download", "the answer has no valid file name"))?;
+        Ok(File { name, content: answer.body, request_id: answer.request_id })
+    }
+
+    /// Makes a complete copy on the server. It needs a token with the role `admin`.
+    pub fn backup(&self) -> Result<Backup, Error> {
+        let call = Call { sends: "", ..self.post("backup", "/v1/backup", "") };
+        read(&call, self.transport.send(&call)?, answer::read_backup)
+    }
+
+    /// Succeeds while the server runs. It does not send the token.
+    pub fn health(&self) -> Result<(), Error> {
+        let call = Call {
+            max: MAX_STATUS,
+            can_repeat: true,
+            is_public: true,
+            ..self.get("health", "/healthz")
+        };
+        self.transport.send(&call).map(drop)
+    }
+
+    /// Returns true when the server can answer queries. It does not send the token, and it does not repeat the
+    /// call: "not ready" is an answer.
+    pub fn ready(&self) -> Result<bool, Error> {
+        let call = Call { max: MAX_STATUS, is_public: true, ..self.get("ready", "/readyz") };
+        match self.transport.send(&call) {
+            Ok(_) => Ok(true),
+            Err(error) if error.kind() == Kind::Busy => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// A read without a body, whose answer is a text.
+    fn get<'a>(&self, op: &'static str, path: &'a str) -> Call<'a> {
+        Call {
+            op,
+            method: "GET",
+            path,
+            body: None,
+            sends: "",
+            wants: TEXT,
+            file_name: "",
+            max: MAX_ANSWER,
+            limit: self.call,
+            is_read: true,
+            can_repeat: false,
+            is_public: false,
+        }
+    }
+
+    /// A write with JSON, whose answer is JSON.
+    fn post<'a>(&self, op: &'static str, path: &'a str, body: &'a str) -> Call<'a> {
+        let body = Some(body.as_bytes());
+        Call {
+            method: "POST",
+            body,
+            sends: JSON,
+            wants: JSON,
+            is_read: false,
+            ..self.get(op, path)
+        }
+    }
+}
+
+/// Shows neither the address nor the token.
+impl fmt::Debug for Client {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Client")
+    }
+}
+
+/// Reads the body of an answer. After a write was sent, a defect in the reader must not hide that the changes
+/// can be saved, so a panic is an error too.
+fn read<T>(
+    call: &Call<'_>,
+    answer: Answer,
+    read: impl FnOnce(&[u8], String) -> Option<T>,
+) -> Result<T, Error> {
+    let Answer { body, request_id, .. } = answer;
+    let result = panic::catch_unwind(AssertUnwindSafe(|| read(&body, request_id)));
+    let error = match result {
+        Ok(Some(value)) => return Ok(value),
+        Ok(None) => Error::wrong_answer(call.op, &body),
+        Err(_) => Error::protocol(call.op, "the client failed with the answer"),
+    };
+    Err(if call.is_read { error } else { error.unknown() })
+}
