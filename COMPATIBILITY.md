@@ -57,9 +57,13 @@ The build also needs a C compiler, for `aws-lc-rs`.
 The tests need a newer Rust than the client, because of `rcgen` and `time`. A program that uses the client does not get
 these two crates.
 
-## Not tested
+## Tested
 
-- A real server. The tests for it are in `tests/server.rs` and `tests/conformance.rs`.
+On 2026-12-24, `scripts/check.sh` passed on macOS with an ARM processor, Rust 1.88.0 and the server above. This includes
+the tests with a real server, the shared cases that this client can run, and the examples.
+
+Not tested:
+
 - Rust 1.85
 - Linux and Windows
 
