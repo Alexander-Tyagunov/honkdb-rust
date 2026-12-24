@@ -348,7 +348,7 @@ fn refused(call: &Call<'_>, answer: Answer<'_>) -> Failure {
     let mut error =
         finish(Error::new(kind_of(status), call.op, "the answer has no valid error of the API"));
     error.add_details(&answer.body);
-    if json::has_repeated_name(&answer.body) || answer.body.clock.is_over() {
+    if json::wrong_names(&answer.body).is_some() || answer.body.clock.is_over() {
         // Its meaning is not clear, so it does not tell that a write saved nothing.
         let error = finish(Error::wrong_answer(call.op, &answer.body));
         return Failure {

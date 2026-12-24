@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use common::{EMPTY_QUERY, Reply, SAVED, Server, TOKEN};
 use lobsterdb::{
-    Change, Date, Decimal, Error, FilePlace, HistoryRequest, Kind, NewFile, Query, Record, Value,
-    WriteOptions,
+    Change, Date, Decimal, Error, FilePlace, HistoryRequest, Json, Kind, NewFile, Query, Record,
+    Value, WriteOptions,
 };
 
 /// Makes the answer to a query with one row.
@@ -257,6 +257,29 @@ fn a_name_that_is_there_twice_is_an_error() {
         assert_eq!((error.kind(), error.code()), expected, "{text}");
         assert_eq!(server.requests().len(), 1);
     }
+}
+
+#[test]
+fn a_name_that_is_not_a_text_has_its_own_code() {
+    for member in [r#""\ud800":1"#, r#""new":[{"a\udc00":1,"a\udc00":2}]"#] {
+        let add = |text: &str| text.replacen('{', &format!("{{{member},"), 1);
+        let error =
+            Server::with_json(add(EMPTY_QUERY)).client().query(&Query::new("things")).unwrap_err();
+        assert_eq!(
+            (error.kind(), error.code()),
+            (Kind::Protocol, Some("invalid_text")),
+            "{member}"
+        );
+        let server = Server::with_json(add(SAVED));
+        let error = server.client().write(&insert(), &WriteOptions::new()).unwrap_err();
+        let expected = (Kind::UnknownOutcome, Some("invalid_text"));
+        assert_eq!((error.kind(), error.code()), expected, "{member}");
+        assert_eq!(server.requests().len(), 1);
+    }
+
+    let refused = |text: &str| Json::parse(text).unwrap_err().to_string();
+    assert!(refused(r#"{"\ud800":1}"#).contains("not a valid text"));
+    assert!(refused(r#"{"a":1,"a":2}"#).contains("a name twice"));
 }
 
 #[test]

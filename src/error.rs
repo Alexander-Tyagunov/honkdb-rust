@@ -5,6 +5,7 @@ use std::fmt;
 use std::ops::Range;
 
 use crate::json::{self, Body};
+use crate::scan::Names;
 
 /// Some test builds with the number 0.1.0 send the header too, so the client checks the header and not the version.
 const WRONG_CHECK: &str = "the server did not return the header Lobster-Request-Check correctly. This client \
@@ -117,15 +118,18 @@ impl Error {
 
     /// The answer to a call is not valid, or the time was over before the client had read it.
     pub(crate) fn wrong_answer(op: &'static str, body: &Body) -> Self {
-        let has_repeated_name = json::has_repeated_name(body);
+        let names = json::wrong_names(body);
         if body.clock.is_over() {
             return Self::new(Kind::Timeout, op, "the time was over before the answer was read");
         }
         let mut error = Self::protocol(op, "the answer is not one of a LobsterDB server");
-        if has_repeated_name {
-            error.0.code = "repeated_name".to_owned();
-            error.0.reason = Cow::Borrowed("a name is there twice in the answer");
-        }
+        let (code, reason) = match names {
+            Some(Names::Repeated) => ("repeated_name", "a name is there twice in the answer"),
+            Some(Names::Invalid) => ("invalid_text", "a name in the answer is not a valid text"),
+            Some(Names::Good) | None => return error,
+        };
+        error.0.code = code.to_owned();
+        error.0.reason = Cow::Borrowed(reason);
         error
     }
 
@@ -201,9 +205,9 @@ impl Error {
     /// The reason for programs, such as `"not_unique"`. The server can have codes that are not in its
     /// documentation yet.
     ///
-    /// Two codes come from this crate. `"repeated_name"`: an object of the answer has a name twice, so its
-    /// meaning is not clear. `"request_check_failed"`: the answer does not have the value of
-    /// `Lobster-Request-Check` that the request had. [`Client::edit`](crate::Client::edit) also gives
+    /// Three codes come from this crate. `"repeated_name"`: an object of the answer has a name twice, so its
+    /// meaning is not clear. `"invalid_text"`: a name in the answer has only one half of a character.
+    /// `"request_check_failed"`: the answer does not have the value of `Lobster-Request-Check` that the request had. [`Client::edit`](crate::Client::edit) also gives
     /// `"record_not_found"` itself, then without a status.
     pub fn code(&self) -> Option<&str> {
         Some(self.0.code.as_str()).filter(|code| !code.is_empty())

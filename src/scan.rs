@@ -97,6 +97,16 @@ pub(crate) fn decode<'a>(quoted: &'a str, clock: &Clock) -> Option<Cow<'a, str>>
     quoted.strip_prefix('"')?.strip_suffix('"').map(Cow::Borrowed)
 }
 
+/// What is known about the names of all objects in a value.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Names {
+    Good,
+    /// An object has a name twice.
+    Repeated,
+    /// JSON permits one half of a character as an escape, but such a name is not a text.
+    Invalid,
+}
+
 /// Finds the parts of a text that is JSON. For another text, the parts have no meaning.
 pub(crate) struct Walker<'a> {
     text: &'a str,
@@ -207,8 +217,8 @@ impl<'a> Walker<'a> {
         Some(())
     }
 
-    /// Succeeds when no object at any level has a name twice.
-    pub fn has_unique_names(mut self) -> Option<()> {
+    /// Checks the objects at all levels and returns the first problem. It returns nothing when the time is over.
+    pub fn check_names(mut self) -> Option<Names> {
         // One set for each open array or object. Only a name has a colon after it.
         let mut levels: Vec<HashSet<Cow<'a, str>>> = Vec::new();
         while let Some(part) = self.next_part()? {
@@ -216,10 +226,13 @@ impl<'a> Walker<'a> {
                 b'"' => {
                     let text = self.string()?;
                     self.space()?;
-                    if self.here() == Some(b':')
-                        && !levels.last_mut()?.insert(decode(text, self.clock)?)
-                    {
-                        return None;
+                    if self.here() == Some(b':') {
+                        let Some(name) = decode(text, self.clock) else {
+                            return (!self.clock.is_over()).then_some(Names::Invalid);
+                        };
+                        if !levels.last_mut()?.insert(name) {
+                            return Some(Names::Repeated);
+                        }
                     }
                     continue;
                 }
@@ -230,7 +243,7 @@ impl<'a> Walker<'a> {
             }
             self.byte()?;
         }
-        Some(())
+        Some(Names::Good)
     }
 }
 
@@ -373,14 +386,18 @@ mod tests {
     }
 
     fn has_unique_names(text: &str) -> bool {
-        Walker::new(text, &Clock::unlimited()).has_unique_names().is_some()
+        names_of(text) == Names::Good
+    }
+
+    fn names_of(text: &str) -> Names {
+        Walker::new(text, &Clock::unlimited()).check_names().unwrap()
     }
 
     fn read(quoted: &str) -> Option<String> {
         Raw::new(quoted, &Clock::unlimited()).read_text().map(Cow::into_owned)
     }
 
-    /// The same as [`Walker::has_unique_names`], with `serde_json` for each level.
+    /// The same as [`Walker::check_names`], with `serde_json` for each level.
     fn is_unique(text: &str) -> bool {
         if text.starts_with('{') {
             let Ok(Pairs(all)) = serde_json::from_str(text) else { return false };
@@ -587,9 +604,20 @@ mod tests {
         for text in
             [r#"{"a":1,"a":2}"#, r#"{"a":1,"\u0061" :2}"#, r#"[{"b":{"a":1,"c":{"a":2},"a":3}}]"#]
         {
-            assert!(is_good(text, 9) && !has_unique_names(text), "{text}");
+            assert!(is_good(text, 9), "{text}");
+            assert_eq!(names_of(text), Names::Repeated, "{text}");
         }
         assert!(has_unique_names(r#"{"a":{"a":[{"a":1},{"a":1},"a","a"]},"A":"a"}"#));
+    }
+
+    #[test]
+    fn a_name_with_one_half_of_a_character_is_not_a_repeated_one() {
+        for text in [r#"{"\ud800":1}"#, r#"[{"a":{"b\udc00":1,"b\udc00":2}}]"#] {
+            assert!(is_good(text, 9), "{text}");
+            assert_eq!(names_of(text), Names::Invalid, "{text}");
+        }
+        // Only a name counts here, and not a value.
+        assert_eq!(names_of(r#"{"a":"\ud800","b":["\ud800"]}"#), Names::Good);
     }
 
     #[test]
@@ -604,8 +632,7 @@ mod tests {
             let timed = Timed { rest: text.as_bytes(), clock };
             serde_json::from_reader::<_, IgnoredAny>(timed).is_ok()
         };
-        let names_of =
-            |text: &str, clock: &Clock| Walker::new(text, clock).has_unique_names().is_some();
+        let names_of = |text: &str, clock: &Clock| Walker::new(text, clock).check_names().is_some();
         let value = |text: &str, clock: &Clock| {
             let mut walker = Walker::new(text, clock);
             walker.space().and_then(|()| walker.value()).is_some()

@@ -505,7 +505,7 @@ impl Type {
             Type::File => Value::File(read_file(raw)?),
             // The server keeps the text of a user as it is, also with a name that is there twice.
             Type::Json => Value::Json(Json::from_answer(raw)),
-            Type::Other => Value::Json(raw.has_unique_names().then(|| Json::from_answer(raw))?),
+            Type::Other => Value::Json(raw.has_good_names().then(|| Json::from_answer(raw))?),
         })
     }
 }

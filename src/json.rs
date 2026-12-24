@@ -6,7 +6,7 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 
-use crate::scan::{self, Clock, Walker};
+use crate::scan::{self, Clock, Names, Walker};
 
 /// The server can store a value with 125 levels, and an answer has it inside its own lists and objects.
 const MAX_ANSWER_DEPTH: usize = 131;
@@ -77,9 +77,13 @@ impl<'a> Raw<'a> {
     }
 
     /// Two programs can read a name that is there twice in different ways, so a check of one says nothing about
-    /// what the other one saves.
-    pub fn has_unique_names(self) -> bool {
-        Walker::new(self.text, self.clock).has_unique_names().is_some()
+    /// what the other one saves. It returns nothing when the time is over.
+    pub fn check_names(self) -> Option<Names> {
+        Walker::new(self.text, self.clock).check_names()
+    }
+
+    pub fn has_good_names(self) -> bool {
+        self.check_names() == Some(Names::Good)
     }
 
     /// Returns nothing for a value that is not a text.
@@ -194,21 +198,20 @@ pub(crate) fn read_object<'a>(raw: Raw<'a>, open: &[&str]) -> Option<Object<'a>>
             found.push((*known, value));
         }
         let is_right = known.is_some() || !is_other_form(&name);
-        let is_checked = open.contains(&&*name) || value.has_unique_names();
+        let is_checked = open.contains(&&*name) || value.has_good_names();
         is_right && is_checked && seen.insert(name)
     });
     is_valid.then_some(Object(found))
 }
 
-/// Finds the reason for an answer that the client refused already. It also looks into the JSON values of
-/// a user, so it is not a check of a good answer.
-pub(crate) fn has_repeated_name(body: &Body) -> bool {
-    std::str::from_utf8(&body.bytes).is_ok_and(|text| {
-        scan::is_json(text, MAX_ANSWER_DEPTH, &body.clock)
-            && !Raw::new(text, &body.clock).has_unique_names()
-            // Without time, the second check did not see all of the text.
-            && !body.clock.is_over()
-    })
+/// Finds a problem with the names in an answer that the client refused already. It also looks into the JSON
+/// values of a user, so it is not a check of a good answer.
+pub(crate) fn wrong_names(body: &Body) -> Option<Names> {
+    let text = std::str::from_utf8(&body.bytes).ok()?;
+    if !scan::is_json(text, MAX_ANSWER_DEPTH, &body.clock) {
+        return None;
+    }
+    Raw::new(text, &body.clock).check_names().filter(|names| *names != Names::Good)
 }
 
 /// Finds a known name with other letters. Two steps also find letters such as U+017F, which is an "s".
@@ -323,7 +326,7 @@ mod tests {
     fn the_work_does_not_grow_with_the_levels() {
         let body = body(deep(), Clock::unlimited());
         assert!(read_answer(&body, &[]).is_some());
-        assert!(!has_repeated_name(&body));
+        assert_eq!(wrong_names(&body), None);
         let (spent, size) = (body.clock.spent.get(), body.bytes.len());
         assert!(spent < 10 * size, "{spent} bytes of work for an answer of {size}");
     }
@@ -355,6 +358,6 @@ mod tests {
     fn a_reader_stops_when_the_time_is_over() {
         let body = body(deep(), Clock::until(Instant::now()));
         assert!(read_answer(&body, &[]).is_none() && body.clock.is_over());
-        assert!(!has_repeated_name(&body), "nobody knows that");
+        assert_eq!(wrong_names(&body), None, "nobody knows that");
     }
 }

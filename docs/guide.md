@@ -257,9 +257,10 @@ request with its files can have at most 4 MiB.
 | `Protocol` | The answer is not a valid one of a LobsterDB server |
 | `UnknownOutcome` | A write was sent, and it can be saved or not |
 
-`error.code()` is the reason for programs, such as `not_unique`. Two codes come from the client:
+`error.code()` is the reason for programs, such as `not_unique`. Three codes come from the client:
 
 - `repeated_name`: an object of the answer has a name twice, so its meaning is not clear.
+- `invalid_text`: a name in the answer has only one half of a character, such as `\ud800`, so it is not a text.
 - `request_check_failed`: the server did not return the check value of the request correctly. Perhaps a proxy removed
   it or mixed up two answers, or the server is older than LobsterDB 0.2.0. See
   [Connections and safety](#connections-and-safety) and [Compatibility](../COMPATIBILITY.md).

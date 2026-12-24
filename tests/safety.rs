@@ -152,6 +152,7 @@ fn a_name_with_two_meanings_does_not_tell_that_nothing_was_saved() {
         (r#""code":"in_progress","code":"not_unique""#, Some("repeated_name")),
         (r#""code":"not_unique","\u0063ode":"in_progress""#, Some("repeated_name")),
         (r#""code":"not_unique","new":{"a":1,"\u0061":2}"#, Some("repeated_name")),
+        (r#""code":"not_unique","new":{"\ud800":1}"#, Some("invalid_text")),
     ] {
         let body = format!("{{\"error\":{{{names}}}}}");
         let server =

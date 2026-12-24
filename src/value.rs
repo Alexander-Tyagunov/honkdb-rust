@@ -8,7 +8,7 @@ use std::str::FromStr;
 use crate::error::Error;
 use crate::files::{FileInfo, NewFile};
 use crate::json::{self, Raw};
-use crate::scan::Clock;
+use crate::scan::{Clock, Names};
 use crate::time::{Appointment, Date, Timestamp};
 
 /// The limit of the server for the levels of a request.
@@ -77,17 +77,19 @@ impl fmt::Debug for Decimal {
 pub struct Json(String);
 
 impl Json {
-    /// Checks a text to send it. It fails for a text that is not JSON, that has more than 64 levels, or that
-    /// has an object with a name twice.
+    /// Checks a text to send it. It fails for a text that is not JSON, that has more than 64 levels, that
+    /// has an object with a name twice, or a name with only one half of a character, such as `\ud800`.
     pub fn parse(text: impl Into<String>) -> Result<Self, Error> {
         let text = text.into();
         if !json::is_valid(&text, MAX_REQUEST_DEPTH) {
             return Err(Error::refuse("the text is not valid JSON, or it has too many levels"));
         }
-        if !Raw::new(&text, &Clock::unlimited()).has_unique_names() {
-            return Err(Error::refuse("an object in the JSON has a name twice"));
+        let names = Raw::new(&text, &Clock::unlimited()).check_names();
+        match names {
+            Some(Names::Good) => Ok(Json(text)),
+            Some(Names::Repeated) => Err(Error::refuse("an object in the JSON has a name twice")),
+            _ => Err(Error::refuse("a name in the JSON is not a valid text")),
         }
-        Ok(Json(text))
     }
 
     /// Keeps a part of an answer, which is valid JSON already.
