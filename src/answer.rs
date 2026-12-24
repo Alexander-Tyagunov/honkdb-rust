@@ -87,8 +87,8 @@ impl fmt::Debug for Stats {
 #[derive(Clone, PartialEq)]
 #[non_exhaustive]
 pub struct WriteResult {
-    /// The ids of the new records, in the order of the changes. One is `None` only in an answer that the
-    /// server repeats for an `Idempotency-Key`. This client sends no such key, so it is not `None` now.
+    /// The ids of the new records, in the order of the changes. One is `None` only when `replayed` is true, and
+    /// the server does not tell the id, for example because the token cannot read the record now.
     pub inserted_ids: Vec<Option<i64>>,
     /// The number in the history. It is `None` when the database keeps none, when nothing changed, and for a
     /// token with a role of the database.
@@ -100,6 +100,10 @@ pub struct WriteResult {
     pub are_defaults_cut: bool,
     /// The triggers that ran, as JSON.
     pub triggers: Option<Json>,
+    /// Is true when this is the answer to an earlier try of the same write, which the server kept. The changes
+    /// are saved one time. Such an answer has no `defaults` and no `triggers`. See
+    /// [`Options::write_keys`](crate::Options::write_keys).
+    pub replayed: bool,
     /// Finds the call in the log of the server.
     pub request_id: Option<String>,
 }
@@ -397,8 +401,20 @@ pub(crate) fn read_write(
         defaults,
         are_defaults_cut: !is_complete,
         triggers: answer.get("triggers").map(Json::from_answer),
+        replayed: body.is_replayed,
         request_id,
     })
+}
+
+/// Reads how long the server keeps the key of a write. The inner value is `None` when it has no keys.
+pub(crate) fn read_key_life(body: &Body) -> Option<Option<Duration>> {
+    let answer = json::read_answer(body, &[])?;
+    let seconds = match answer.get("idempotency") {
+        Some(raw) => json::read_object(raw, &[])?.optional("seconds", Object::count)?,
+        None => None,
+    };
+    let seconds = seconds.and_then(|seconds| u64::try_from(seconds).ok());
+    Some(seconds.filter(|seconds| *seconds > 0).map(Duration::from_secs))
 }
 
 /// Tells if an answer is one to a dry run. Without that, the server perhaps does not know `dry_run`, and

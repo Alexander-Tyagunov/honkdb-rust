@@ -112,7 +112,7 @@ impl Client {
             let change = Change::update(collection, id, record).expected(found.originals);
             match self.write_fields(change, options, end) {
                 Ok(saved) => return Ok(Some(saved)),
-                // Only a certain answer has this kind: the write was sent one time, and nothing was saved.
+                // Only a certain answer to the first try of a write has this kind, so nothing was saved.
                 Err(error) if error.kind() == Kind::RecordChanged && run < MAX_RUNS => {}
                 Err(error) => return Err(error.into()),
             }
@@ -158,8 +158,8 @@ impl Client {
         end: Instant,
     ) -> Result<WriteResult, Error> {
         let body = request::write_body(&[change], options, false)?;
-        let call = Call { limit: time_left(end)?, ..self.post(OP, "/v1/write", &body) };
-        self.read(&call, self.transport.send(&call)?, |body, id| answer::read_write(body, id, 1))
+        time_left(end)?;
+        self.save(OP, &body, 1, end)
     }
 
     /// Two clients that met one time must not meet again.

@@ -2,7 +2,7 @@
 
 use std::fmt;
 use std::panic::{self, AssertUnwindSafe};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use crate::address::{Address, Token};
@@ -14,7 +14,8 @@ use crate::files::{self, File, FilePlace, NewFile};
 use crate::json::Body;
 use crate::options::{self, Options};
 use crate::request::{self, Change, Query, WriteOptions};
-use crate::transport::{Answer, Call, JSON, Transport};
+use crate::transport::{self, Answer, Call, JSON, Transport};
+use crate::write::Support;
 
 /// The server stops at 16 MiB.
 const MAX_ANSWER: usize = 17 << 20;
@@ -32,6 +33,9 @@ pub struct Client {
     pub(crate) transport: Arc<Transport>,
     pub(crate) call: Duration,
     file: Duration,
+    pub(crate) has_write_keys: bool,
+    /// All clones have the same server, so they share its answer.
+    support: Arc<Mutex<Support>>,
 }
 
 impl Client {
@@ -47,13 +51,15 @@ impl Client {
     pub fn with_options(address: &str, token: &str, options: Options) -> Result<Self, Error> {
         let (address, token) = (Address::parse(address)?, Token::new(token)?);
         let (call, file) = (options.call, options.file);
-        Ok(Client { transport: Arc::new(Transport::new(address, token, options)?), call, file })
+        let has_write_keys = options.write_keys;
+        let transport = Arc::new(Transport::new(address, token, options)?);
+        Ok(Client { transport, call, file, has_write_keys, support: Arc::default() })
     }
 
     /// Returns a client with the same connections and another time for each call, for example a shorter one.
     pub fn with_timeout(&self, time: Duration) -> Result<Self, Error> {
         let time = options::more_than_zero(time)?;
-        Ok(Client { transport: Arc::clone(&self.transport), call: time, file: time })
+        Ok(Client { call: time, file: time, ..self.clone() })
     }
 
     /// Closes the connections that no call uses. The drop of the last clone does this too.
@@ -83,10 +89,7 @@ impl Client {
     /// moment ago. [`Client::edit`] does not.
     pub fn write(&self, changes: &[Change], options: &WriteOptions) -> Result<WriteResult, Error> {
         let body = request::write_body(changes, options, false)?;
-        let call = self.post("write", "/v1/write", &body);
-        self.read(&call, self.transport.send(&call)?, |body, id| {
-            answer::read_write(body, id, changes.len())
-        })
+        self.save("write", &body, changes.len(), transport::end_after(self.call))
     }
 
     /// Checks the changes and shows what they would do. It saves nothing.
@@ -194,6 +197,11 @@ impl Client {
         }
     }
 
+    /// A panic cannot leave the answer half changed, so it stays usable.
+    pub(crate) fn support(&self) -> MutexGuard<'_, Support> {
+        self.support.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Reads the body of an answer. After a write was sent, a defect in the reader must not hide that the
     /// changes can be saved, so a panic is an error too. This is also so when the time ends in the reader. Only
     /// an answer that was accepted keeps its connection.
@@ -217,7 +225,7 @@ impl Client {
     }
 
     /// A read without a body, whose answer is a text.
-    fn get<'a>(&self, op: &'static str, path: &'a str) -> Call<'a> {
+    pub(crate) fn get<'a>(&self, op: &'static str, path: &'a str) -> Call<'a> {
         Call {
             op,
             method: "GET",
@@ -232,6 +240,7 @@ impl Client {
             can_repeat: false,
             asks_if_busy: false,
             is_public: false,
+            key: None,
         }
     }
 

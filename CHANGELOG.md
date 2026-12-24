@@ -10,4 +10,6 @@
 - The time limit of a call also covers the check of the JSON in the answer.
 - An answer can have 131 levels, so each value that the server can store can be read.
 - An answer that goes over a limit of the client has the code `answer_too_large`.
-- `inserted_ids` has `None` only for an answer with `Lobster-Replayed: yes`.
+- `inserted_ids` has `None` only for an answer with `Lobster-Replayed: yes`, and `WriteResult::replayed` is true for it.
+- `Options::write_keys` gives each `write` and each run of `edit` its own key, so that the client can safely send it
+  again after a lost answer. It is off without the option.

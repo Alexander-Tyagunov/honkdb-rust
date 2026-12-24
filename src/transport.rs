@@ -1,4 +1,5 @@
-//! Sends one call: the check of its answer, the repetition of a read, and the meaning of each failure.
+//! Sends one call: the check of its answer, the repetition of a read, and the meaning of each failure. `write.rs`
+//! repeats a write.
 
 use std::io;
 use std::sync::Arc;
@@ -14,11 +15,12 @@ use crate::error::{Error, Kind};
 use crate::files;
 use crate::http::{Broken, Head, RequestHead};
 use crate::json::{self, Body};
+use crate::key::WriteKey;
 use crate::options::Options;
 use crate::scan::{Clock, Excess};
 
 const MAX_ERROR_BODY: usize = 64 << 10;
-const MAX_ATTEMPTS: u32 = 3;
+pub(crate) const MAX_ATTEMPTS: u32 = 3;
 /// The server asks for 5 s. A wrong value must not hold the caller for long.
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(10);
 const FIRST_DELAY: Duration = Duration::from_millis(200);
@@ -31,6 +33,7 @@ pub(crate) const JSON: &str = "application/json";
 const CHECK: &str = "lobster-request-check";
 
 /// One call, and what the client can do when it fails.
+#[derive(Clone, Copy)]
 pub(crate) struct Call<'a> {
     pub op: &'static str,
     pub method: &'static str,
@@ -52,6 +55,8 @@ pub(crate) struct Call<'a> {
     pub asks_if_busy: bool,
     /// It needs no token.
     pub is_public: bool,
+    /// Makes a second try of a write safe. It is the same one for each try.
+    pub key: Option<&'a WriteKey>,
 }
 
 /// A complete answer. It holds its connection until the caller has accepted the body.
@@ -80,9 +85,18 @@ enum Again {
     After(Duration),
 }
 
-struct Failure {
-    error: Error,
+pub(crate) struct Failure {
+    pub error: Error,
     again: Again,
+    /// The request was sent, and no complete answer to it came, although there was time. Only then can a write
+    /// with a key be sent again.
+    pub is_lost: bool,
+}
+
+impl Failure {
+    fn new(error: Error, again: Again) -> Self {
+        Failure { error, again, is_lost: false }
+    }
 }
 
 /// Why the client has no answer that it can use.
@@ -121,7 +135,11 @@ impl Transport {
 
     /// Sends a call, and sends a read again after a failure that can go away. One limit holds for all of it.
     pub fn send(&self, call: &Call<'_>) -> Result<Answer<'_>, Error> {
-        let end = end_after(call.limit);
+        self.send_until(call, end_after(call.limit))
+    }
+
+    /// Is [`Transport::send`] for a call that is a part of a longer one. The limit of the call has no meaning.
+    pub fn send_until(&self, call: &Call<'_>, end: Instant) -> Result<Answer<'_>, Error> {
         let mut had_wrong_answer = false;
         let mut attempt = 1;
         loop {
@@ -137,14 +155,21 @@ impl Transport {
                 }
                 Again::Once | Again::Never => return Err(failure.error),
             };
-            let delay = least + self.random_delay(attempt);
-            let is_in_time = end.saturating_duration_since(Instant::now()) > delay;
-            if !call.can_repeat || attempt == MAX_ATTEMPTS || !is_in_time {
+            if !call.can_repeat || attempt == MAX_ATTEMPTS || !self.wait(attempt, least, end) {
                 return Err(failure.error);
             }
-            thread::sleep(delay);
             attempt += 1;
         }
+    }
+
+    /// Waits before the next attempt. It returns false at once when there is no time for that.
+    pub fn wait(&self, attempt: u32, least: Duration, end: Instant) -> bool {
+        let delay = least + self.random_delay(attempt);
+        let is_in_time = end.saturating_duration_since(Instant::now()) > delay;
+        if is_in_time {
+            thread::sleep(delay);
+        }
+        is_in_time
     }
 
     /// Many clients of one busy server must not come back at the same moment.
@@ -167,28 +192,41 @@ impl Transport {
         Some(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
     }
 
-    /// Sends a call one time. After a wrong answer, it must be on a new connection.
-    fn once(
+    /// Makes the key for one write. Without a random number, nothing is sent.
+    pub fn new_key(&self, op: &'static str, life: Duration) -> Result<WriteKey, Error> {
+        let mut bytes = Zeroizing::new([0_u8; 16]);
+        match self.provider.secure_random.fill(&mut *bytes) {
+            Ok(()) => Ok(WriteKey::new(&bytes, life)),
+            Err(_) => Err(no_random(op)),
+        }
+    }
+
+    /// Sends a call one time. After a wrong or lost answer, it must be on a new connection.
+    pub fn once(
         &self,
         call: &Call<'_>,
         end: Instant,
         must_be_new: bool,
     ) -> Result<Answer<'_>, Failure> {
         let not_sent = |broken| {
-            let Failure { error, again } = self.failure(call, Problem::Broken(broken));
-            Failure { error: error.not_sent(), again }
+            let (error, again) = self.failure(call, Problem::Broken(broken));
+            Failure::new(error.not_sent(), again)
         };
         let Some(check) = self.new_check() else {
-            let error = Error::new(Kind::Connection, call.op, "the system gives no random numbers");
-            return Err(Failure { error: error.not_sent(), again: Again::Never });
+            return Err(Failure::new(no_random(call.op), Again::Never));
         };
-        let head =
-            self.head(call, &check).map_err(|error| Failure { error, again: Again::Never })?;
+        let head = self.head(call, &check).map_err(|error| Failure::new(error, Again::Never))?;
         let mut lease = self.pool.take(end).map_err(|error| not_sent(Broken::Io(error)))?;
         let (mut conn, is_reused) = match lease.conn.take().filter(|_| !must_be_new) {
             Some(conn) => (conn, true),
             None => (self.connector.connect(end).map_err(not_sent)?, false),
         };
+        // The connection can take long, so this is the last moment to look at the age.
+        if must_be_new && call.key.is_some_and(|key| !key.can_repeat()) {
+            let error =
+                Error::new(Kind::Timeout, call.op, "it is too late to send the write again");
+            return Err(Failure::new(error.not_sent(), Again::Never));
+        }
 
         // From here on, the server can have a part of the request. So no failure says that nothing was sent,
         // also when the first byte failed.
@@ -196,7 +234,8 @@ impl Transport {
         drop(head);
         let is_sent = sent.is_ok();
         // A server can refuse a request before it has read all of it. Its answer tells more than the failure.
-        let received = match (receive(call, &mut conn, &check), sent) {
+        let mut has_check = false;
+        let received = match (receive(call, &mut conn, &check, &mut has_check), sent) {
             (Err(Problem::Broken(Broken::Closed | Broken::Io(_))), Err(error)) => {
                 Err(Problem::Broken(Broken::Io(error)))
             }
@@ -204,8 +243,14 @@ impl Transport {
             (received, _) => received,
         };
         let (head, body, request_id) = received.map_err(|problem| {
-            let Failure { error, again } = self.failure(call, problem);
-            Failure { error: if call.is_read { error } else { error.unknown() }, again }
+            let is_lost = match &problem {
+                Problem::Broken(Broken::Closed) => true,
+                Problem::Broken(Broken::Io(error)) => !is_timeout(error),
+                // Without the check, it is perhaps not the answer to this request.
+                _ => !has_check,
+            };
+            let (error, again) = self.failure(call, problem);
+            Failure { error: if call.is_read { error } else { error.unknown() }, again, is_lost }
         })?;
         if is_sent && !head.is_last() && !conn.has_extra() {
             lease.conn = Some(conn);
@@ -226,6 +271,9 @@ impl Transport {
         if !call.sends.is_empty() {
             headers.push(("Content-Type", call.sends));
         }
+        if let Some(key) = call.key {
+            headers.push(("Idempotency-Key", key.secret()));
+        }
         if !call.file_name.is_empty() {
             headers.push(("Lobster-File-Name", call.file_name));
         }
@@ -241,18 +289,18 @@ impl Transport {
     }
 
     /// Makes the error for a missing or wrong answer.
-    fn failure(&self, call: &Call<'_>, problem: Problem) -> Failure {
+    fn failure(&self, call: &Call<'_>, problem: Problem) -> (Error, Again) {
         if matches!(problem, Problem::WrongCheck | Problem::Late) {
             // The other connections are perhaps wrong in the same way.
             self.close_idle();
         }
         let (kind, reason, again) = match problem {
             Problem::WrongCheck => {
-                return Failure { error: Error::wrong_check(call.op), again: Again::Once };
+                return (Error::wrong_check(call.op), Again::Once);
             }
             Problem::TooLarge(limit) => {
                 let error = Error::too_large(call.op, Excess { what: "bytes", limit });
-                return Failure { error, again: Again::Never };
+                return (error, Again::Never);
             }
             Problem::Late => (Kind::Connection, "an answer to another request came", Again::Once),
             Problem::Refused(reason) => (Kind::Protocol, reason, Again::Never),
@@ -267,8 +315,17 @@ impl Transport {
             }
             Problem::Broken(Broken::Io(error)) => lost(&error),
         };
-        Failure { error: Error::new(kind, call.op, reason), again }
+        (Error::new(kind, call.op, reason), again)
     }
+}
+
+fn no_random(op: &'static str) -> Error {
+    Error::new(Kind::Connection, op, "the system gives no random numbers").not_sent()
+}
+
+/// The first kind is what some systems give for the limit of a socket.
+fn is_timeout(error: &io::Error) -> bool {
+    matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut)
 }
 
 /// The text of another library can have a part of the answer or of the certificate, so it is not used.
@@ -286,10 +343,7 @@ fn lost(error: &io::Error) -> (Kind, &'static str, Again) {
     }
     let again = Again::After(Duration::ZERO);
     match error.kind() {
-        // The first one is what some systems give for the limit of a socket.
-        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => {
-            (Kind::Timeout, "there is no answer in time", again)
-        }
+        _ if is_timeout(error) => (Kind::Timeout, "there is no answer in time", again),
         io::ErrorKind::ConnectionRefused => {
             (Kind::Connection, "no server listens at the address", again)
         }
@@ -299,16 +353,19 @@ fn lost(error: &io::Error) -> (Kind, &'static str, Again) {
 
 /// Reads the complete answer to a request: its head, its body and its request ID.
 ///
-/// The check comes first: before it, nothing of the answer has a meaning, not even its status.
+/// The check comes first: before it, nothing of the answer has a meaning, not even its status. `has_check` tells
+/// if the answer had the right one, also when the rest of it is wrong.
 fn receive(
     call: &Call<'_>,
     conn: &mut Conn,
     check: &str,
+    has_check: &mut bool,
 ) -> Result<(Head, Vec<u8>, Option<String>), Problem> {
     let head = conn.read_head()?;
     if head.only(CHECK) != Some(check) {
         return Err(Problem::WrongCheck);
     }
+    *has_check = true;
     let request_id = read_request_id(&head);
     if request_id.is_some() && request_id == conn.last_id {
         return Err(Problem::Late);
@@ -360,10 +417,8 @@ fn refused(call: &Call<'_>, answer: Answer<'_>) -> Failure {
     if json::wrong_names(&answer.body).is_some() || answer.body.clock.is_over() {
         // Its meaning is not clear, so it does not tell that a write saved nothing.
         let error = finish(Error::wrong_answer(call.op, &answer.body));
-        return Failure {
-            error: if call.is_read { error } else { error.unknown() },
-            again: Again::Never,
-        };
+        let error = if call.is_read { error } else { error.unknown() };
+        return Failure::new(error, Again::Never);
     }
     if status == 409 && error.code() == Some("record_changed") {
         error = error.record_changed();
@@ -375,7 +430,7 @@ fn refused(call: &Call<'_>, answer: Answer<'_>) -> Failure {
         answer.lease.give_back();
     }
     if !call.is_read && !saved_nothing {
-        return Failure { error: error.unknown(), again: Again::Never };
+        return Failure::new(error.unknown(), Again::Never);
     }
     let seconds =
         answer.head.only("retry-after").filter(|text| text.bytes().all(|c| c.is_ascii_digit()));
@@ -385,7 +440,7 @@ fn refused(call: &Call<'_>, answer: Answer<'_>) -> Failure {
         }
         _ => Again::Never,
     };
-    Failure { error, again }
+    Failure::new(error, again)
 }
 
 fn kind_of(status: u16) -> Kind {
@@ -395,5 +450,35 @@ fn kind_of(status: u16) -> Kind {
         429 | 503 => Kind::Busy,
         500.. => Kind::Server,
         _ => Kind::Request,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rustls::crypto::{GetRandomFailed, SecureRandom};
+
+    use super::*;
+
+    #[derive(Debug)]
+    struct NoRandom;
+
+    impl SecureRandom for NoRandom {
+        fn fill(&self, _: &mut [u8]) -> Result<(), GetRandomFailed> {
+            Err(GetRandomFailed)
+        }
+    }
+
+    #[test]
+    fn a_key_needs_random_numbers() {
+        let address = Address::parse("http://127.0.0.1:1").unwrap();
+        let token = Token::new("test-only-token").unwrap();
+        let mut transport = Transport::new(address, token, Options::new()).unwrap();
+        let life = Duration::from_secs(3600);
+        assert!(transport.new_key("write", life).is_ok());
+        let provider = CryptoProvider::clone(&transport.provider);
+        transport.provider = Arc::new(CryptoProvider { secure_random: &NoRandom, ..provider });
+        let error = transport.new_key("write", life).err().unwrap();
+        assert_eq!(error.kind(), Kind::Connection);
+        assert!(error.to_string().ends_with("nothing was sent"), "{error}");
     }
 }

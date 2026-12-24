@@ -39,7 +39,7 @@ const OWN_TYPE: &str = "the client always sends the type of a decimal or a float
 const OWN_EXPECTED: &str = "the client refuses an `expected` without a field before it sends it";
 const OWN_ID: &str = "the client refuses this id before it sends it";
 const NUMBER_ID: &str = "an id is an integer here, so it cannot have a zero in front";
-const NO_KEY: &str = "the client sends no Idempotency-Key";
+const NO_KEY: &str = "the client makes its own Idempotency-Key";
 const OTHER_CASE: &str = "it looks at the result of a case that the client cannot send";
 
 /// Each case that does not run, with its file and the reason. Each other case runs.

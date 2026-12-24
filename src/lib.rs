@@ -11,8 +11,9 @@
 //! # }
 //! ```
 //!
-//! The client repeats a read after a broken connection or a busy server. It never repeats a write: when the
-//! answer to a write is lost, the error is [`Kind::UnknownOutcome`].
+//! The client repeats a read after a broken connection or a busy server. When the
+//! answer to a write is lost, the error is [`Kind::UnknownOutcome`]. The client repeats a write only with
+//! [`Options::write_keys`].
 //!
 //! To change a record, start with [`Client::edit`]: it does not overwrite a change of somebody else.
 //!
@@ -39,12 +40,14 @@ mod error;
 mod files;
 mod http;
 mod json;
+mod key;
 mod options;
 mod request;
 mod scan;
 mod time;
 mod transport;
 mod value;
+mod write;
 
 pub use answer::{
     Backup, Defaults, DryRunResult, History, HistoryEntry, HistoryRequest, QueryResult,
