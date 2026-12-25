@@ -1,0 +1,77 @@
+{"kind": "operation", "name": "create_collection", "desktop": "yes", "web": "yes", "mcp": "yes", "sdk": "raw"}
+{"kind": "operation", "name": "add_fields", "desktop": "yes", "web": "yes", "mcp": "yes", "sdk": "raw"}
+{"kind": "operation", "name": "rename_field", "desktop": "later: no screen yet", "web": "later: no screen yet", "mcp": "yes", "sdk": "raw"}
+{"kind": "operation", "name": "rename_collection", "desktop": "later: no screen yet", "web": "later: no screen yet", "mcp": "yes", "sdk": "raw"}
+{"kind": "operation", "name": "create_index", "desktop": "yes", "web": "yes", "mcp": "yes", "sdk": "raw"}
+{"kind": "operation", "name": "set_rules", "desktop": "yes", "web": "yes", "mcp": "yes", "sdk": "raw"}
+{"kind": "operation", "name": "set_computed", "desktop": "yes", "web": "yes", "mcp": "yes", "sdk": "raw"}
+{"kind": "operation", "name": "set_unique_together", "desktop": "yes", "web": "yes", "mcp": "yes", "sdk": "raw"}
+{"kind": "operation", "name": "set_checks", "desktop": "yes", "web": "yes", "mcp": "yes", "sdk": "raw"}
+{"kind": "operation", "name": "set_triggers", "desktop": "yes", "web": "no: a stolen session must not change what others can do", "mcp": "yes", "sdk": "raw"}
+{"kind": "operation", "name": "set_schedules", "desktop": "yes", "web": "no: a stolen session must not change what others can do", "mcp": "yes", "sdk": "raw"}
+{"kind": "operation", "name": "set_roles", "desktop": "yes", "web": "no: a stolen session must not change what others can do", "mcp": "yes", "sdk": "raw"}
+{"kind": "operation", "name": "set_numbers", "desktop": "yes", "web": "later: only a new collection can have them", "mcp": "yes", "sdk": "raw"}
+{"kind": "operation", "name": "set_currency", "desktop": "yes", "web": "yes", "mcp": "yes", "sdk": "raw"}
+{"kind": "operation", "name": "set_choices", "desktop": "yes", "web": "yes", "mcp": "yes", "sdk": "raw"}
+{"kind": "operation", "name": "insert", "desktop": "yes", "web": "yes", "mcp": "yes", "sdk": "yes"}
+{"kind": "operation", "name": "update", "desktop": "yes", "web": "yes", "mcp": "yes", "sdk": "yes"}
+{"kind": "operation", "name": "delete", "desktop": "yes", "web": "yes", "mcp": "yes", "sdk": "yes"}
+{"kind": "operation", "name": "undo", "desktop": "yes", "web": "yes", "mcp": "yes", "sdk": "raw"}
+{"kind": "operation", "name": "purge", "desktop": "yes", "web": "no: a stolen session must not erase", "mcp": "no: an agent must not erase", "sdk": "raw"}
+{"kind": "operation", "name": "set_time_zone", "desktop": "yes", "web": "no: only the owner sets the zone", "mcp": "yes", "sdk": "raw"}
+{"kind": "operation", "name": "keep_history", "desktop": "yes", "web": "no: a stolen session must not erase", "mcp": "no: an agent must not erase", "sdk": "raw"}
+{"kind": "operation", "name": "remove_history", "desktop": "later: the desktop app only starts the history", "web": "no: a stolen session must not erase", "mcp": "no: an agent must not erase", "sdk": "raw"}
+{"kind": "operation", "name": "create_memory", "desktop": "no: the app only shows the memory", "web": "no: the app only shows the memory", "mcp": "no: the first note makes the memory", "sdk": "raw"}
+{"kind": "operation", "name": "remember", "desktop": "no: the app only shows the memory", "web": "no: the app only shows the memory", "mcp": "no: it has its own tool remember", "sdk": "later: no SDK has it on main yet"}
+{"kind": "operation", "name": "forget", "desktop": "no: the app only shows the memory", "web": "no: the app only shows the memory", "mcp": "no: it has its own tool forget", "sdk": "later: no SDK has it on main yet"}
+{"kind": "address", "name": "/healthz", "sdk": "yes"}
+{"kind": "address", "name": "/readyz", "sdk": "yes"}
+{"kind": "address", "name": "/metrics", "sdk": "no: for the program that watches the server"}
+{"kind": "address", "name": "/v1/info", "sdk": "yes"}
+{"kind": "address", "name": "/v1/describe", "sdk": "yes"}
+{"kind": "address", "name": "/v1/schema", "sdk": "later: no call yet"}
+{"kind": "address", "name": "/v1/query", "sdk": "yes"}
+{"kind": "address", "name": "/v1/export", "sdk": "later: no call yet"}
+{"kind": "address", "name": "/v1/write", "sdk": "yes"}
+{"kind": "address", "name": "/v1/load", "sdk": "later: no call yet"}
+{"kind": "address", "name": "/v1/history", "sdk": "yes"}
+{"kind": "address", "name": "/v1/backup", "sdk": "yes"}
+{"kind": "address", "name": "/v1/file", "sdk": "yes"}
+{"kind": "address", "name": "/mcp", "sdk": "no: for agents"}
+{"kind": "address", "name": "/v1/pattern", "sdk": "later: the address is a draft, and no SDK has a call yet"}
+{"kind": "address", "name": "/v1/recall", "sdk": "later: no SDK has it on main yet"}
+{"kind": "word", "name": "where", "desktop": "yes", "web": "yes", "mcp": "yes"}
+{"kind": "word", "name": "select", "desktop": "yes", "web": "yes", "mcp": "yes"}
+{"kind": "word", "name": "sort", "desktop": "yes", "web": "yes", "mcp": "yes"}
+{"kind": "word", "name": "group", "desktop": "yes", "web": "yes", "mcp": "yes"}
+{"kind": "word", "name": "agg", "desktop": "yes", "web": "yes", "mcp": "yes"}
+{"kind": "word", "name": "take", "desktop": "yes", "web": "yes", "mcp": "yes"}
+{"kind": "word", "name": "skip", "desktop": "yes", "web": "yes", "mcp": "yes"}
+{"kind": "word", "name": "count", "desktop": "yes", "web": "yes", "mcp": "yes"}
+{"kind": "word", "name": "sum", "desktop": "yes", "web": "yes", "mcp": "yes"}
+{"kind": "word", "name": "avg", "desktop": "yes", "web": "yes", "mcp": "yes"}
+{"kind": "word", "name": "min", "desktop": "yes", "web": "yes", "mcp": "yes"}
+{"kind": "word", "name": "max", "desktop": "yes", "web": "yes", "mcp": "yes"}
+{"kind": "word", "name": "lower", "desktop": "yes", "web": "yes", "mcp": "yes"}
+{"kind": "word", "name": "upper", "desktop": "later: the editor does not suggest it", "web": "later: the editor does not suggest it", "mcp": "yes"}
+{"kind": "word", "name": "year", "desktop": "yes", "web": "yes", "mcp": "yes"}
+{"kind": "word", "name": "quarter", "desktop": "yes", "web": "yes", "mcp": "yes"}
+{"kind": "word", "name": "month", "desktop": "yes", "web": "yes", "mcp": "yes"}
+{"kind": "word", "name": "week", "desktop": "yes", "web": "yes", "mcp": "yes"}
+{"kind": "word", "name": "weekday", "desktop": "later: the editor does not suggest it", "web": "later: the editor does not suggest it", "mcp": "yes"}
+{"kind": "word", "name": "date", "desktop": "later: the editor does not suggest it", "web": "later: the editor does not suggest it", "mcp": "yes"}
+{"kind": "word", "name": "add_months", "desktop": "yes", "web": "yes", "mcp": "yes"}
+{"kind": "word", "name": "workdays", "desktop": "yes", "web": "yes", "mcp": "yes"}
+{"kind": "word", "name": "round", "desktop": "yes", "web": "yes", "mcp": "yes"}
+{"kind": "word", "name": "today", "desktop": "yes", "web": "yes", "mcp": "yes"}
+{"kind": "word", "name": "now", "desktop": "yes", "web": "yes", "mcp": "yes"}
+{"kind": "word", "name": "has", "desktop": "later: the editor does not suggest it", "web": "later: the editor does not suggest it", "mcp": "yes"}
+{"kind": "word", "name": "and", "desktop": "yes", "web": "yes", "mcp": "yes"}
+{"kind": "word", "name": "or", "desktop": "yes", "web": "yes", "mcp": "yes"}
+{"kind": "word", "name": "not", "desktop": "yes", "web": "yes", "mcp": "yes"}
+{"kind": "word", "name": "in", "desktop": "yes", "web": "yes", "mcp": "yes"}
+{"kind": "word", "name": "contains", "desktop": "yes", "web": "yes", "mcp": "yes"}
+{"kind": "word", "name": "starts_with", "desktop": "yes", "web": "yes", "mcp": "yes"}
+{"kind": "word", "name": "matches", "desktop": "yes", "web": "yes", "mcp": "yes"}
+{"kind": "answer", "name": "/v1/info", "members": ["name", "version", "commit", "api", "instance", "token", "token.name", "token.role", "token.database_role", "token.can", "token.last_day", "idempotency", "idempotency.seconds", "request_check", "load_create", "load_refs", "schema_changes", "memory", "limits", "limits.request_bytes", "limits.mcp_request_bytes", "limits.response_bytes", "limits.write_work_bytes", "limits.file_bytes", "limits.load_bytes", "limits.load_labels", "limits.load_head_bytes", "limits.rows", "limits.requests_per_second"]}
+{"kind": "answer", "name": "/v1/schema", "members": ["version", "zone", "caller", "caller.name", "caller.role", "caller.database_role", "caller.can_remember", "history", "history.days", "collections", "collections.name", "collections.access", "collections.is_filtered", "collections.count", "collections.fields", "collections.fields.name", "collections.fields.type", "collections.fields.choices", "collections.fields.indexed", "collections.fields.required", "collections.fields.unique", "collections.fields.default", "collections.fields.default_expression", "collections.fields.auto", "collections.computed", "collections.computed.name", "collections.computed.type", "collections.computed.expression", "collections.checks", "collections.checks.condition", "collections.checks.message", "collections.unique_together", "collections.memory"]}

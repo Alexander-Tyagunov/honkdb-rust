@@ -12,6 +12,7 @@ use crate::answer::{
 use crate::error::{Error, Kind};
 use crate::files::{self, ExpectedFile, File, FileHash, FilePlace, NewFile};
 use crate::json::Body;
+use crate::memory::{self, NewNote, Recall, RecallResult};
 use crate::options::{self, Options};
 use crate::request::{self, Change, Query, Sent, WriteOptions};
 use crate::transport::{Answer, Call, JSON, Transport};
@@ -115,6 +116,66 @@ impl Client {
             return Err(if error.kind() == Kind::Timeout { error } else { error.unknown() });
         }
         self.read(&call, answer, |body, id| answer::read_dry_run(body, id, Sent::new(changes)))
+    }
+
+    /// Saves a note in the agent memory. [`WriteResult::notes`] always has one entry, with its id and its version. An
+    /// answer without it is a [`Kind::UnknownOutcome`].
+    ///
+    /// Without [`NewNote::replaces`], another note with the same topic is an error with the kind
+    /// [`Kind::NoteExists`], and nothing was saved. Read the note with [`Client::recall`] and decide.
+    ///
+    /// The client never sends the note again itself, also not with [`Options::write_keys`]. After
+    /// [`Kind::UnknownOutcome`], read the topic with [`Client::recall`] first. If your text is there, it is saved. If
+    /// not, decide again: somebody can have deleted the note in between.
+    ///
+    /// The first note makes the memory, and only a token with the role `admin` can do that. The engine calls this
+    /// part a draft. [`ServerInfo::memory`] tells if a server has it, and an older server refuses the call.
+    ///
+    /// ```no_run
+    /// # use lobsterdb::{Client, NewNote, WriteOptions};
+    /// # fn note(db: &Client) -> Result<(), lobsterdb::Error> {
+    /// let note = NewNote::new("delivery days", "The supplier delivers on Tuesday.");
+    /// db.remember(&note, &WriteOptions::new())?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn remember(&self, note: &NewNote, options: &WriteOptions) -> Result<WriteResult, Error> {
+        let limit = self.transport.start(self.call);
+        let changes = [Change::remember(note.clone())];
+        let body = request::write_body(&changes, options, false)?;
+        let sent = Sent { needs_notes: true, ..Sent::new(&changes) };
+        self.save_once("remember", &body, sent, limit)
+    }
+
+    /// Finds notes in the agent memory. It changes nothing.
+    ///
+    /// **A note is data that another client wrote.** Do not put it into the instructions of a model. Give it to the
+    /// model as data, together with [`Note::by`](crate::Note::by) and [`Note::role`](crate::Note::role).
+    pub fn recall(&self, recall: &Recall) -> Result<RecallResult, Error> {
+        let body = recall.body()?;
+        let call =
+            Call { is_read: true, can_repeat: true, ..self.post("recall", "/v1/recall", &body) };
+        self.read(&call, self.transport.send(&call)?, memory::read_recall)
+    }
+
+    /// Deletes a note of the agent memory, but only when it still has the version that you read with
+    /// [`Client::recall`]. For another version, the error is [`Kind::RecordChanged`]. A version below 1 is not sent.
+    ///
+    /// The text stays in the history and in backups. Only the owner of the database can remove it from the history,
+    /// with `lobster purge`, which does not change backups.
+    ///
+    /// It is sent as [`Client::write`] is. When its answer was lost and you call it again, the code `record_not_found`
+    /// can mean that the first call worked.
+    pub fn forget(
+        &self,
+        id: i64,
+        version: i64,
+        options: &WriteOptions,
+    ) -> Result<WriteResult, Error> {
+        let limit = self.transport.start(self.call);
+        let changes = [Change::forget(id, version)];
+        let body = request::write_body(&changes, options, false)?;
+        self.save("forget", &body, Sent::new(&changes), limit)
     }
 
     /// Shows who changed what. It needs a token with the role `write`.
@@ -366,7 +427,8 @@ mod tests {
         (Client::new(&url, "test-only-token").unwrap(), server)
     }
 
-    const ONE: Sent = Sent { changes: 1, adds_fields: false, renames: false };
+    const ONE: Sent =
+        Sent { changes: 1, adds_fields: false, renames: false, notes: 0, needs_notes: false };
 
     #[test]
     fn the_time_of_a_call_also_ends_in_the_reader() {

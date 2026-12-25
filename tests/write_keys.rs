@@ -237,6 +237,7 @@ fn a_complete_answer_is_never_asked_for_again() {
         (403, "owner_only", Kind::Auth),
         (409, "name_retired", Kind::Request),
         (422, "too_many_renames", Kind::Request),
+        (409, "note_exists", Kind::NoteExists),
         (400, "invalid_request", Kind::Request),
         (403, "not_allowed", Kind::Auth),
         (429, "rate_limited", Kind::Busy),
@@ -280,7 +281,7 @@ fn a_complete_answer_is_never_asked_for_again() {
 
 #[test]
 fn after_a_lost_answer_only_a_good_one_helps() {
-    let answers: [(&str, Answer); 17] = [
+    let answers: [(&str, Answer); 18] = [
         ("the same name", |request| Reply::error(request, 400, "same_name")),
         ("only the owner", |request| Reply::error(request, 403, "owner_only")),
         ("an old name", |request| Reply::error(request, 409, "name_retired")),
@@ -288,6 +289,7 @@ fn after_a_lost_answer_only_a_good_one_helps() {
         ("changed", |request| Reply::error(request, 409, "record_changed")),
         ("a used key", |request| Reply::error(request, 409, "key_reused")),
         ("roles", |request| Reply::error(request, 409, "roles_can_use")),
+        ("another note", |request| Reply::error(request, 409, "note_exists")),
         ("a new code", |request| Reply::error(request, 409, "a_code_of_later")),
         ("the token ended", |request| Reply::error(request, 401, "unauthorized")),
         ("no right", |request| Reply::error(request, 403, "not_allowed")),
@@ -650,5 +652,7 @@ fn only_one_right_header_marks_a_kept_answer() {
             values.iter().fold(saved(request), |reply, value| reply.with("Lobster-Replayed", value))
         });
         assert_eq!(write(&client(&server)).unwrap().replayed, expected, "{values:?}");
+        // Without a key, the server cannot have kept an answer.
+        assert!(!write(&server.client()).unwrap().replayed, "{values:?}");
     }
 }

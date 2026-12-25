@@ -109,6 +109,7 @@ fn only_a_clear_error_tells_that_a_write_saved_nothing() {
         (403, "forbidden", Kind::Auth, Kind::Auth),
         (408, "request_timeout", Kind::Timeout, Kind::Timeout),
         (409, "not_unique", Kind::Request, Kind::Request),
+        (409, "note_exists", Kind::NoteExists, Kind::NoteExists),
         (409, "in_progress", Kind::Request, Kind::UnknownOutcome),
         (429, "rate_limited", Kind::Busy, Kind::Busy),
         (500, "internal", Kind::Server, Kind::UnknownOutcome),

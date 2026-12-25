@@ -9,6 +9,7 @@ use crate::Timestamp;
 use crate::error::Error;
 use crate::files::FileInfo;
 use crate::json::{self, Body, Object, Raw};
+use crate::memory::{self, SavedNote};
 use crate::request::Sent;
 use crate::value::{Decimal, Json, Record, Value, is_digits};
 
@@ -17,7 +18,7 @@ use crate::value::{Decimal, Json, Record, Value, is_digits};
 const MAX_ROWS: usize = 100_000;
 const MAX_VALUES: usize = 4_000_000;
 const MAX_COLUMNS: usize = 10_000;
-const MAX_ENTRIES: usize = 10_000;
+pub(crate) const MAX_ENTRIES: usize = 10_000;
 /// The most values of records in one answer.
 const MAX_FIELDS: usize = 1_000_000;
 /// The members of a change that have values of a record.
@@ -33,6 +34,7 @@ const WRITE_MEMBERS: &[&str] = &[
     "note",
     "renamed",
     "schema_kept",
+    "notes",
     "second_links",
     "triggers",
     "types",
@@ -45,6 +47,7 @@ const DRY_RUN_MEMBERS: &[&str] = &[
     "more",
     "older_versions",
     "outside",
+    "notes",
     "records",
     "renamed",
     "reuse_risk",
@@ -147,11 +150,17 @@ pub struct WriteResult {
     /// A text for the person who erases data with `purge` or `remove_history`: what to do with older copies and backups,
     /// which **still have the data**. Show it to this person. Do not compare it, because it can change.
     pub note: Option<String>,
+    /// What the write did with its notes, one for each [`Change::remember`](crate::Change::remember) in their order.
+    /// `None` means "not told". This is so when `replayed` is true, and when the write has notes but the answer does
+    /// not tell them. Then: **The whole write is saved. Do not send it again. Read the notes with recall if you need
+    /// their id.**
+    pub notes: Option<Vec<SavedNote>>,
     /// The triggers that ran, as JSON.
     pub triggers: Option<Json>,
     /// Is true when this is the answer to an earlier try of the same write, which the server kept. The changes
     /// are saved one time. Such an answer has no `defaults`, no `triggers`, no `added_fields`, no
-    /// `second_links`, no `renamed` and no `schema_kept`. See [`Options::write_keys`](crate::Options::write_keys).
+    /// `second_links`, no `renamed`, no `schema_kept` and no `notes`. See
+    /// [`Options::write_keys`](crate::Options::write_keys).
     pub replayed: bool,
     /// The members of the answer that this version does not read, by name, with their exact JSON. A newer server
     /// can warn you there. They can have data.
@@ -292,12 +301,15 @@ impl fmt::Debug for Renamed {
 pub struct ServerInfo {
     /// The version of the server, for people. Do not decide by it what the server can do.
     pub version: String,
-    /// The operations that change the fields or the name of a collection, such as `add_fields` and `rename_field`. It is empty for a server
-    /// without them. It can have names that this version does not know.
+    /// The operations that change the fields or the name of a collection, such as `add_fields` and `rename_field`. It is
+    /// empty for a server without them. It can have names that this version does not know.
     pub schema_changes: Vec<String>,
     /// How long the server keeps the key of a write. It is `None` when it has no keys. See
     /// [`Options::write_keys`](crate::Options::write_keys).
     pub key_life: Option<Duration>,
+    /// Tells if the server has agent memory, see [`Client::remember`](crate::Client::remember). It does not tell if
+    /// this token can use it.
+    pub memory: bool,
     /// Finds the call in the log of the server.
     pub request_id: Option<String>,
 }
@@ -356,6 +368,8 @@ pub struct DryRunResult {
     pub roles_changed: Option<Vec<String>>,
     /// Is true for an undo that would leave the structure as it is, as [`WriteResult::schema_kept`].
     pub schema_kept: bool,
+    /// What the write would do with its notes, as [`WriteResult::notes`].
+    pub notes: Option<Vec<SavedNote>>,
     /// The triggers that ran, as JSON.
     pub triggers: Option<Json>,
     /// The members of the answer that this version does not read, as [`WriteResult::other`].
@@ -650,6 +664,7 @@ pub(crate) fn read_write(
         renamed,
         schema_kept: schema_kept.or((!body.is_replayed).then_some(false)),
         note: answer.optional("note", Object::text)?,
+        notes: memory::read_saved(&answer, sent, body.is_replayed, false)?,
         triggers: answer.get("triggers").map(Json::from_answer),
         replayed: body.is_replayed,
         other: read_other(body, WRITE_MEMBERS)?,
@@ -684,7 +699,8 @@ pub(crate) fn read_info(body: &Body, request_id: Option<String>) -> Option<Serve
         None => Vec::new(),
     };
     let (version, key_life) = (answer.text("version")?, key_life(answer.get("idempotency"))?);
-    Some(ServerInfo { version, schema_changes, key_life, request_id })
+    let memory = answer.optional("memory", Object::flag)?.unwrap_or(false);
+    Some(ServerInfo { version, schema_changes, key_life, memory, request_id })
 }
 
 /// Reads how long the server keeps the key of a write, and nothing else. The inner value is `None` when it has no keys.
@@ -735,6 +751,7 @@ pub(crate) fn read_dry_run(
         reuse_risk: text("reuse_risk")?,
         roles_changed,
         schema_kept: answer.optional("schema_kept", Object::flag)?.unwrap_or(false),
+        notes: memory::read_saved(&answer, sent, body.is_replayed, true)?,
         triggers: answer.get("triggers").map(Json::from_answer),
         other: read_other(body, DRY_RUN_MEMBERS)?,
         request_id,
@@ -844,7 +861,7 @@ fn read_int(raw: Raw<'_>) -> Option<i64> {
 }
 
 /// Reads the id of a record. It is more than 0, and has no sign and no zero in front.
-fn read_id(raw: Raw<'_>) -> Option<i64> {
+pub(crate) fn read_id(raw: Raw<'_>) -> Option<i64> {
     let text = raw.read_text()?;
     if is_digits(&text) && !text.starts_with('0') { text.parse().ok() } else { None }
 }

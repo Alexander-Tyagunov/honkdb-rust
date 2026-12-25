@@ -23,6 +23,8 @@ const ROLES_CAN_USE: &str = "roles of the database would see or write the new fi
     run shows which roles. A person decides if they can use the field";
 const ANSWER_UNAVAILABLE: &str =
     "the write is saved, but its answer cannot be shown. Do not send it again";
+const NOTE_EXISTS: &str = "another note with this topic is there, and nothing was saved. The note is not in this \
+    error. Read it with recall before you decide to replace it";
 /// Takes its place after a write was sent.
 const LOOK_FIRST: &str = ". The write can be saved. Look at the data before you send it again.";
 
@@ -53,6 +55,10 @@ pub enum Kind {
     /// write saved it, and since then the token lost a right that the answer needs. This comes only with
     /// [`Options::write_keys`](crate::Options::write_keys).
     SavedAnswerUnavailable,
+    /// The agent memory has another note with this topic, and the write did not say that it replaces it. Nothing was
+    /// saved. The note is not in the error: read it with [`Client::recall`](crate::Client::recall), decide, and then
+    /// use [`NewNote::replaces`](crate::NewNote::replaces).
+    NoteExists,
     /// The server has no place for the call now.
     Busy,
     /// The server failed.
@@ -77,6 +83,7 @@ impl Kind {
             Kind::RecordChanged => "record changed",
             Kind::RolesCanUse => "roles can use",
             Kind::SavedAnswerUnavailable => "saved, answer unavailable",
+            Kind::NoteExists => "note exists",
             Kind::Busy => "busy",
             Kind::Server => "server",
             Kind::Protocol => "protocol",
@@ -147,8 +154,11 @@ impl Error {
     /// The answer goes over a limit of this client. The text has only the limit, and nothing of the answer.
     pub(crate) fn too_large(op: &'static str, excess: Excess) -> Self {
         let Excess { what, limit } = excess;
-        let end =
-            if matches!(op, "query" | "history" | "edit" | "dry run") { ASK_FOR_FEWER } else { "" };
+        let end = if matches!(op, "query" | "history" | "edit" | "dry run" | "recall") {
+            ASK_FOR_FEWER
+        } else {
+            ""
+        };
         let limit = grouped(limit);
         let reason = format!("the answer has too many {what} for this client (limit {limit}){end}");
         let mut error = Self::new(Kind::Protocol, op, reason);
@@ -230,6 +240,15 @@ impl Error {
     pub(crate) fn saved_answer_unavailable(mut self) -> Self {
         self.0.kind = Kind::SavedAnswerUnavailable;
         self.0.reason = Cow::Borrowed(ANSWER_UNAVAILABLE);
+        (self.0.server.message, self.0.server.hint) = (None, None);
+        self
+    }
+
+    /// Makes the error for a topic that has another note. The text of the server can have a part of a note, so this
+    /// keeps none.
+    pub(crate) fn note_exists(mut self) -> Self {
+        self.0.kind = Kind::NoteExists;
+        self.0.reason = Cow::Borrowed(NOTE_EXISTS);
         (self.0.server.message, self.0.server.hint) = (None, None);
         self
     }

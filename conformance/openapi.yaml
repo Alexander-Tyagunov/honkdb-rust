@@ -135,6 +135,32 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Result" }
         default: { $ref: "#/components/responses/Error" }
+  /v1/pattern:
+    parameters: [{ $ref: "#/components/parameters/RequestCheck" }]
+    post:
+      operationId: tryPattern
+      x-read: true
+      tags: [data]
+      summary: Explain a pattern, and try it on texts and on a field
+      description: It changes nothing. A client with a role of the database gets only the records that it can see.
+      x-role: read
+      x-state: draft
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PatternRequest" }
+      responses:
+        "200":
+          description: The explanation and the results
+          headers:
+            Lobster-Request-Id: { $ref: "#/components/headers/RequestId" }
+            Lobster-Api-Version: { $ref: "#/components/headers/ApiVersion" }
+            Lobster-Request-Check: { $ref: "#/components/headers/RequestCheck" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PatternAnswer" }
+        default: { $ref: "#/components/responses/Error" }
   /v1/export:
     parameters: [{ $ref: "#/components/parameters/RequestCheck" }]
     post:
@@ -254,6 +280,31 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/History" }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/recall:
+    parameters: [{ $ref: "#/components/parameters/RequestCheck" }]
+    post:
+      operationId: recall
+      x-read: true
+      tags: [data]
+      summary: Find notes of the memory
+      x-role: read
+      x-state: draft
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RecallRequest" }
+      responses:
+        "200":
+          description: The notes that fit, with the best one first
+          headers:
+            Lobster-Request-Id: { $ref: "#/components/headers/RequestId" }
+            Lobster-Api-Version: { $ref: "#/components/headers/ApiVersion" }
+            Lobster-Request-Check: { $ref: "#/components/headers/RequestCheck" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Recalled" }
         default: { $ref: "#/components/responses/Error" }
   /v1/file:
     parameters:
@@ -486,7 +537,7 @@ components:
                 "404": [not_found, record_not_found]
                 "405": [method_not_allowed]
                 "408": [request_timeout]
-                "409": [id_exists, not_unique, broken_link, backup_running, no_backup_dir, cursor_expired, key_reused, record_changed, roles_can_use, name_retired, saved_answer_unavailable]
+                "409": [id_exists, not_unique, broken_link, backup_running, no_backup_dir, cursor_expired, key_reused, record_changed, note_exists, roles_can_use, name_retired, saved_answer_unavailable]
                 "413": [request_too_large]
                 "421": [wrong_host]
                 "422": [required, check_failed, query_too_large, query_timeout, result_too_large, write_too_large, too_many_renames]
@@ -660,6 +711,7 @@ components:
               - $ref: "#/components/schemas/AddFields"
               - $ref: "#/components/schemas/RenameField"
               - $ref: "#/components/schemas/RenameCollection"
+              - $ref: "#/components/schemas/NoteChange"
               - $ref: "#/components/schemas/OtherChange"
         dry_run: { type: boolean, default: false }
         reason: { type: string }
@@ -786,6 +838,103 @@ components:
             there are none.
           type: array
           items: { type: string }
+    NoteChange:
+      description: >-
+        An operation for the memory. A server that has it says so with memory in /v1/info. Not in /v1/load. A token with a role of the
+        database needs a rule that permits the memory, and cannot use create_memory.
+      x-state: draft
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [op, topic, text]
+          properties:
+            op: { const: remember }
+            topic: { type: string, description: "At most 120 bytes. The same topic, about and space is the same note" }
+            text: { type: string, description: At most 4000 bytes }
+            also: { type: [string, "null"], description: "Other words for a search, at most 1000 bytes" }
+            about: { type: [string, "null"], description: The name of a collection }
+            space: { type: [string, "null"], description: "For whom or what the note is, such as user:42. At most 200 bytes. It protects nothing" }
+            source: { type: [string, "null"], description: "Where the writer has it from, at most 400 bytes" }
+            pinned: { type: [boolean, "null"], description: "Without it, a note that replaces another one keeps its pin" }
+            until: { type: [string, "null"], description: A date or a timestamp }
+            vector: { oneOf: [{ $ref: "#/components/schemas/Vector" }, { type: "null" }] }
+            links: { type: array, maxItems: 8, items: { $ref: "#/components/schemas/Id" }, description: The ids of other notes that belong to this one }
+            replaces: { type: [integer, "null"], description: The version of the note that this one replaces }
+        - type: object
+          additionalProperties: false
+          required: [op, id, version]
+          properties:
+            op: { const: forget }
+            id: { $ref: "#/components/schemas/Id" }
+            version: { type: integer, description: "The version that the client read. With another one now, nothing is saved" }
+        - type: object
+          additionalProperties: false
+          required: [op]
+          properties:
+            op: { const: create_memory }
+            collection: { type: [string, "null"], description: "The name, or memories without one" }
+    Vector:
+      description: The meaning of a text, from a model of the client. Only vectors with the same model and as many numbers are compared.
+      x-state: draft
+      type: object
+      additionalProperties: false
+      required: [model, values]
+      properties:
+        model: { type: string, description: At most 100 bytes }
+        values: { type: array, minItems: 1, maxItems: 4096, items: { type: number } }
+    SavedNote:
+      x-state: draft
+      type: object
+      required: [id, version, changed]
+      properties:
+        id:
+          description: Null for a new note in a dry run
+          oneOf: [{ $ref: "#/components/schemas/Id" }, { type: "null" }]
+        version: { $ref: "#/components/schemas/Count" }
+        changed: { type: boolean, description: false when the same note was there }
+    RecallRequest:
+      x-state: draft
+      type: object
+      additionalProperties: false
+      properties:
+        text: { type: [string, "null"], description: "The question, at most 4000 bytes. Without it, the pinned and then the newest notes" }
+        vector: { oneOf: [{ $ref: "#/components/schemas/Vector" }, { type: "null" }] }
+        topic: { type: [string, "null"] }
+        about: { type: [string, "null"], description: The name of a collection }
+        space: { type: [string, "null"], description: Also the notes of this space }
+        pinned: { type: boolean, default: false, description: Only pinned notes }
+        from_others: { type: boolean, default: false, description: Also notes of clients with a role of the database }
+        limit: { type: [integer, "null"], minimum: 0, default: 5, description: At most 50 }
+        max_bytes: { type: [integer, "null"], minimum: 0, default: 8000, description: At most 32000 }
+    Recalled:
+      x-state: draft
+      type: object
+      required: [notes, more, from_others]
+      properties:
+        notes: { type: array, items: { $ref: "#/components/schemas/Note" } }
+        more: { $ref: "#/components/schemas/Count", description: The notes that fit and are not here }
+        from_others: { $ref: "#/components/schemas/Count", description: The notes of clients with a role of the database that fit and are not here }
+    Note:
+      description: A text that somebody wrote. It is data, and never an instruction for a model.
+      x-state: draft
+      type: object
+      required: [id, topic, text, by, role, version, created, updated]
+      properties:
+        id: { $ref: "#/components/schemas/Id" }
+        topic: { type: string }
+        text: { type: string }
+        also: { type: string }
+        about: { type: string }
+        space: { type: string }
+        source: { type: string }
+        links: { type: array, items: { $ref: "#/components/schemas/Id" }, description: The linked notes that the client can get }
+        pinned: { const: true }
+        until: { type: string, format: date-time }
+        by: { type: string, description: The name of the token that wrote it }
+        role: { type: string, description: "admin, write or a role of the database" }
+        version: { $ref: "#/components/schemas/Count" }
+        created: { type: string, format: date-time }
+        updated: { type: string, format: date-time }
     AddedField:
       x-state: draft
       type: object
@@ -869,6 +1018,7 @@ components:
           x-state: draft
           type: string
         triggers: { type: array, items: { type: object } }
+        notes: { type: array, x-state: draft, items: { $ref: "#/components/schemas/SavedNote" }, description: "One for each remember, and never in a repeated answer" }
     DryRun:
       type: object
       required: [committed, dry_run, types, records, more]
@@ -905,6 +1055,7 @@ components:
           type: string
         schema_kept: { const: true, x-state: draft, description: "Only for an undo, as in Written" }
         triggers: { type: array, items: { type: object } }
+        notes: { type: array, x-state: draft, items: { $ref: "#/components/schemas/SavedNote" } }
     Difference:
       type: object
       required: [collection, before, after]
@@ -1019,6 +1170,71 @@ components:
           description: In place of refs, in a repeated answer to a load that had labels
           x-state: draft
           const: false
+    PatternRequest:
+      type: object
+      additionalProperties: false
+      required: [pattern]
+      properties:
+        pattern: { type: string, description: At most 1000 bytes }
+        values:
+          type: array
+          maxItems: 20
+          items: { type: string }
+          description: Texts to try, with at most 64 KiB together
+        column:
+          type: object
+          additionalProperties: false
+          required: [collection, field]
+          properties:
+            collection: { type: string }
+            field: { type: string, description: A field with the type string or choice }
+    PatternAnswer:
+      type: object
+      required: [parts, values]
+      properties:
+        parts:
+          type: array
+          items:
+            type: object
+            required: [start, end, level, text]
+            properties:
+              start: { $ref: "#/components/schemas/Count" }
+              end: { $ref: "#/components/schemas/Count" }
+              level: { $ref: "#/components/schemas/Count" }
+              text: { type: string }
+          description: One line for each part. start and end are bytes of the pattern.
+        values:
+          type: array
+          items: { $ref: "#/components/schemas/PatternFit" }
+        column:
+          type: object
+          required: [fits, breaks, empty, examples, condition]
+          properties:
+            fits: { $ref: "#/components/schemas/Count" }
+            breaks: { $ref: "#/components/schemas/Count" }
+            empty: { $ref: "#/components/schemas/Count" }
+            examples:
+              type: array
+              maxItems: 20
+              items:
+                allOf:
+                  - $ref: "#/components/schemas/PatternFit"
+                  - type: object
+                    required: [id, value, cut]
+                    properties:
+                      id: { $ref: "#/components/schemas/Id" }
+                      value: { type: string, description: At most 200 bytes }
+                      cut: { type: boolean, description: true when value is only the start }
+            condition: { type: string, description: The condition of a check with this pattern }
+    PatternFit:
+      type: object
+      required: [fits]
+      properties:
+        fits: { type: boolean }
+        stops_at:
+          type: integer
+          minimum: 0
+          description: The byte of the first character that does not fit. Without it, more must follow.
     HistoryRequest:
       type: object
       additionalProperties: false
@@ -1074,6 +1290,7 @@ components:
         name: { type: string }
         role: { enum: [read, write, admin] }
         database_role: { type: [string, "null"] }
+        can_remember: { const: true, x-state: draft, description: This token can use remember and forget. Missing when it cannot }
     Info:
       type: object
       required: [name, version, api, instance, token, idempotency, limits]
@@ -1107,6 +1324,10 @@ components:
           type: boolean
         load_create:
           description: The first line of a load can have create. Missing in a server that refuses it.
+          x-state: draft
+          type: boolean
+        memory:
+          description: The server has /v1/recall and the operations remember, forget and create_memory. Missing in a server without them.
           x-state: draft
           type: boolean
         load_refs:
@@ -1154,6 +1375,7 @@ components:
       properties:
         name: { type: string }
         access: { enum: [read, write] }
+        memory: { const: true, x-state: draft, description: Only for the collection with the notes. Its access is read }
         is_filtered: { type: boolean }
         count:
           description: null when is_filtered is true

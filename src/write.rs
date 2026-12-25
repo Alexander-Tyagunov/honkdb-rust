@@ -25,11 +25,11 @@ impl Client {
         sent: Sent,
         limit: Limit,
     ) -> Result<WriteResult, Error> {
-        let call = self.post(op, "/v1/write", body);
         let life = if self.has_write_keys { self.key_life(op, limit)? } else { None };
         let Some(life) = life else {
-            return self.try_save(&call, sent, limit, false).map_err(|(error, _)| error);
+            return self.save_once(op, body, sent, limit);
         };
+        let call = self.post(op, "/v1/write", body);
         let mut key = self.transport.new_key(op, life)?;
         let first = match self.try_save(&call.with_key(&key), sent, limit, false) {
             Ok(saved) => return Ok(saved),
@@ -56,6 +56,18 @@ impl Client {
             }
         }
         Err(first)
+    }
+
+    /// Is [`Client::save`] without a key, also with the option for keys. It never sends the write again.
+    pub(crate) fn save_once(
+        &self,
+        op: &'static str,
+        body: &str,
+        sent: Sent,
+        limit: Limit,
+    ) -> Result<WriteResult, Error> {
+        let call = self.post(op, "/v1/write", body);
+        self.try_save(&call, sent, limit, false).map_err(|(error, _)| error)
     }
 
     /// Sends the write one time. An error comes with true when the answer was lost.

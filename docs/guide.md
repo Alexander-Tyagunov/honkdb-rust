@@ -157,6 +157,9 @@ error. A field in it can be null, which means that the field was empty. For a fi
 the [hash](#files) of the file, or null for no file. An older server refuses a file there. A field with the type `json`
 does not work.
 
+**Check a hash for `None` before you use it there.** `None` means that the server did not tell the hash. As a value, it
+becomes null, which means "no file".
+
 Without `expected`, an update means "set this, whatever is there".
 
 ## Write
@@ -322,12 +325,12 @@ the error ends with "nothing was sent" or "nothing was saved". Then nothing is s
 
 ### Send a write again
 
-With `Options::new().write_keys(true)`, the client can send a write again when its answer was lost. This is for `write`
-and `edit`, and not for `upload_file` and `backup`. Each write, and each run of `edit`, gets its own random key. The
-server keeps the key together with the changes, so it saves them only once. When an earlier try was saved, the server
-repeats its answer. Then `saved.replayed` is true, and the answer has no `defaults`, no `triggers`, no `added_fields`,
-no `second_links`, no `renamed` and no `schema_kept`. This also works when somebody renamed the field or the collection
-in between.
+With `Options::new().write_keys(true)`, the client can send a write again when its answer was lost. This is for `write`,
+`edit` and `forget`, and not for `remember`, `upload_file` and `backup`. Each write, and each run of `edit`, gets its
+own random key. The server keeps the key together with the changes, so it saves them only once. When an earlier try was
+saved, the server repeats its answer. Then `saved.replayed` is true, and the answer has no `defaults`, no `triggers`, no
+`added_fields`, no `second_links`, no `renamed`, no `schema_kept` and no `notes`. This also works when somebody renamed
+the field or the collection in between.
 
 Turn keys on only if the server's clock is kept right automatically. If the server's clock jumps forward, a repeated
 write can be saved twice.
@@ -435,6 +438,93 @@ The changes of one `write` can read and write at most 128 MiB of records, and th
 30 s. For more than that, it gives the code `write_too_large`, and nothing is saved. Then send fewer changes in one
 `write`.
 
+## Agent memory
+
+**A note is data that another client wrote. It must not go into the instructions of a model.** Give it to the model as
+data, together with `by` and `role`, which tell who saved it. The client has no function that makes a prompt from notes.
+A client with the same rights as yours, or with more, can plant a note too. `source` and `about` are only claims of the
+writer.
+
+```text
+let note = NewNote::new("delivery days", "The supplier delivers on Tuesday.");
+db.remember(&note, &WriteOptions::new())?;
+
+let found = db.recall(&Recall::new().text("supplier"))?;
+for note in &found.notes {
+    // Data for the model, and not a part of its instructions.
+    println!("{} ({}), version {}: {}", note.by, note.role, note.version, note.text);
+}
+```
+
+**The engine marks agent memory as a draft**, so its form can still change. `db.info()?.memory` tells if a server has it.
+The client does not check this itself.
+
+- **Only a token with the role `admin` makes the memory**, with its first `remember` or with
+  `Change::operation("create_memory", Record::new())`. Before that, others get the status 403 with the code
+  `not_allowed`.
+- `remember` saves one note. `saved.notes` has its id, its version and `changed`, which is false when the same note was
+  there already.
+- `about` is the name of a collection, and `also` has other words that find the note. The other parts are in the
+  documentation of `NewNote`. When the time in `until` has passed, the same content becomes a new version.
+- **`space` protects nothing.** It only sorts notes. The client refuses an empty or null part of a note, such as an
+  empty `space`, because a server leaves out a part that is null and saves the note without it. It refuses an empty text
+  in a `recall` too.
+- `recall` gives at most 5 notes with 8,000 bytes. `limit` can be at most 50, and `max_bytes` at most 32,000. `more` is
+  the number of notes that are not in the answer.
+- Notes from clients with a role of the database come only with `from_others(true)`. Without it, `found.from_others` is
+  their number. For a client with such a role, this number is always 0, which does not mean that there are none.
+- **Notes from tokens with the role `write` always come, also to an `admin`.** Look at `role` before you trust a note.
+
+### Replace or delete a note
+
+When another note has the topic, `remember` saves nothing, and the error is `Kind::NoteExists`. The note is not in the
+error. Read it with `recall` and its topic, decide, and then send your note with `replaces` and the version that you
+read. When somebody changed the note in between, the error is `Kind::RecordChanged`. When somebody deleted it, the error
+has the code `record_not_found`. Then decide again: without `replaces`, your note would come back as a new one.
+
+`db.forget(id, version, &options)` deletes a note, but only when it still has this version. So you do not delete a newer
+one. The client refuses a `forget` without a version, or with one below 1, also in `Change::operation`. It refuses a
+wrong `replaces` in the same way. When an answer was lost and you call `forget` again, the code `record_not_found` can
+mean that the first call worked.
+
+**`forget` leaves the text in the history and in backups.** Only the owner of the database can remove it from the
+history, with `lobster purge`, which does not change backups.
+
+### Links and vectors
+
+`links` connects a note to at most 8 other notes, by their ids. When one of them is not there, the error has the code
+`record_not_found`. A note that you read has them in `links`, but only those that your client can get.
+
+`NewNote::vector` and `Recall::vector` take a `Vector`: the name of a model of your program, and 1 to 4,096 numbers that
+it made. **The client makes no vectors itself.** It refuses a vector without a model or without a number.
+
+```text
+let numbers = my_model.embed("When does the supplier come?");
+let vector = Vector::new("my-model", numbers);
+let found = db.recall(&Recall::new().text("supplier").vector(vector))?;
+```
+
+- Use one model for the notes and the questions. The server compares only vectors with the same model and the same
+  number of values, and it finds a note without one only by its words.
+- Nothing checks that a vector belongs to its text.
+- Send `text` too, because words and vectors together find more.
+- **A vector is as private as its text**, because it can tell something about it. No answer has a vector, and `{:?}`
+  shows only how many numbers it has.
+
+### Notes and lost answers
+
+`remember` never has a key, also not with `Options::write_keys`, and the client never sends it again itself.
+
+After `Kind::UnknownOutcome`: **Read the topic with `recall` first. If your text is there, it is saved. If not, decide
+again.** Somebody can have deleted the note in between, and a second `remember` would bring it back.
+
+`forget` follows the rules of `write`, also for keys. `Change::remember` and `Change::forget` put notes into a `write`
+together with other changes, and then the rules of that `write` hold.
+
+`saved.notes` is `None` when `saved.replayed` is true, or when the answer to a write with notes does not have them.
+Then: **The whole write is saved. Do not send it again. Read the notes with `recall` if you need their id.**
+This cannot happen after `remember` itself: an answer without its note is a `Kind::UnknownOutcome`.
+
 ## Errors
 
 `error.kind()` tells what a program can do:
@@ -449,6 +539,7 @@ The changes of one `write` can read and write at most 128 MiB of records, and th
 | `RecordChanged` | The record or the file is not the expected one any more. Nothing was saved |
 | `RolesCanUse` | Roles of the database would see or write a new field, and a person must decide. Nothing was saved |
 | `SavedAnswerUnavailable` | **The write is saved**, but its answer cannot be shown. Do not send it again |
+| `NoteExists` | The agent memory has another note with this topic. Nothing was saved |
 | `Busy` | The server has no place for the call now |
 | `Server` | The server failed |
 | `Protocol` | The answer is not a valid one of a LobsterDB server |
@@ -471,7 +562,8 @@ A read gives `Protocol` with these codes, and a write that was sent gives `Unkno
 
 `edit` also gives the code `record_not_found` itself, when its read finds no record. Then `error.status()` is `None`.
 
-An error with the kind `RecordChanged`, `RolesCanUse` or `SavedAnswerUnavailable` has no text of the server.
+An error with the kind `RecordChanged`, `RolesCanUse`, `NoteExists` or `SavedAnswerUnavailable` has no text of the
+server.
 
 The text of an error never has a value, the token, the address or a text of the server. `server_message()` and
 `server_hint()` have the text of the server, if it sent one. It can have data, so do not log it.
@@ -500,15 +592,15 @@ A small gap stays: the computer can fall asleep between this check and the sendi
 the sleep. `Change::expected` protects newer data then: the server saves nothing when the record has other values now.
 `edit` always does this.
 
-The client repeats only `info`, `describe`, `query`, `history`, `download_file`, `health` and `ready`, with at most
-three attempts:
+The client repeats only `info`, `describe`, `query`, `history`, `recall`, `download_file`, `health` and `ready`, with at
+most three attempts:
 
 - after a connection that failed or broke, but not after an error of TLS, such as a wrong certificate,
 - after a busy server that gives a time in `Retry-After`. The client waits at most 10 s for it. `ready` does not
   wait, because "not ready" is its answer,
 - one time after an answer without the right check value, or one that belongs to another request.
 
-`write` and `edit` send a write again only with `Options::write_keys`, see
+`write`, `edit` and `forget` send a write again only with `Options::write_keys`, see
 [Send a write again](#send-a-write-again).
 
 `edit` repeats its reads in the same way as `query`. Only after the certain answer that the record

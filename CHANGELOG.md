@@ -31,3 +31,8 @@
 - `WriteResult` has `note`, a text for a person who erases data, and `schema_kept` for an undo. `DryRunResult` has
   `roles_changed` and `schema_kept`, and an entry of the history has `renamed`.
 - After an error with a code that this version does not know, the outcome of a write is unknown.
+- `remember`, `recall` and `forget` for the agent memory, which is a draft. The
+  results of `write` and `dry_run` have `notes`, `info` has `memory`, and the kind of error `NoteExists` tells that
+  another note has the topic.
+- Notes of the agent memory can have `links` to other notes, and `Vector` finds notes with the numbers of your own
+  model.

@@ -47,6 +47,7 @@ const NOTHING_SAVED: &[&str] = &[
     "not_allowed",
     "not_found",
     "not_unique",
+    "note_exists",
     "owner_only",
     "query_timeout",
     "query_too_large",
@@ -321,7 +322,8 @@ impl Transport {
         if is_sent && !head.is_last() && !conn.has_extra() {
             lease.conn = Some(conn);
         }
-        let is_replayed = head.only("lobster-replayed") == Some("yes");
+        // The server keeps an answer only for a key, so without one the header is wrong and counts for nothing.
+        let is_replayed = call.key.is_some() && head.only("lobster-replayed") == Some("yes");
         // The work on the answer has only the time that is left.
         let body = Body { bytes: body, clock: Clock::until(limit.end), is_replayed };
         let answer = Answer { head, body, request_id, lease };
@@ -489,6 +491,9 @@ fn refused(call: &Call<'_>, answer: Answer<'_>) -> Failure {
     }
     if status == 409 && error.code() == Some("roles_can_use") {
         error = error.roles_can_use();
+    }
+    if status == 409 && error.code() == Some("note_exists") {
+        error = error.note_exists();
     }
     // Without a key, no earlier try can be the one that the server means. Then it is a code without a clear meaning.
     if status == 409 && error.code() == Some(ANSWER_UNAVAILABLE) && call.key.is_some() {

@@ -215,10 +215,10 @@ fn new_fields_that_the_answer_leaves_out_are_not_told() {
 
 #[test]
 fn a_repeated_answer_does_not_tell_the_new_fields() {
-    let server =
-        Server::start(|request| Reply::json(request, SAVED).with("Lobster-Replayed", "yes"));
+    let server = Server::replaying(SAVED, &["yes"]);
+    let db = server.client_with_keys();
     for change in [add(), Change::delete("bills", 1)] {
-        let result = server.client().write(&[change], &WriteOptions::new()).unwrap();
+        let result = db.write(&[change], &WriteOptions::new()).unwrap();
         assert!(result.replayed);
         assert_eq!((result.added_fields, result.second_links), (None, None));
     }

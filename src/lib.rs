@@ -48,6 +48,7 @@ mod files;
 mod http;
 mod json;
 mod key;
+mod memory;
 mod moment;
 mod options;
 mod request;
@@ -64,6 +65,7 @@ pub use answer::{
 pub use client::Client;
 pub use error::{Error, Kind};
 pub use files::{ExpectedFile, File, FileHash, FileInfo, FilePlace, NewFile};
+pub use memory::{NewNote, Note, Recall, RecallResult, SavedNote, Until, Vector};
 pub use options::Options;
 pub use request::{Change, Param, Query, WriteOptions};
 pub use time::{Appointment, Date, Timestamp};

@@ -5,8 +5,9 @@ use std::fmt;
 
 use crate::error::Error;
 use crate::json::{self, ObjectWriter, Raw};
+use crate::memory::NewNote;
 use crate::scan::Clock;
-use crate::value::{MAX_REQUEST_DEPTH, Record, Value, is_plain};
+use crate::value::{MAX_REQUEST_DEPTH, Record, Value, is_digits, is_plain};
 use crate::{Decimal, HistoryRequest};
 
 const MAX_REQUEST: usize = 4 << 20;
@@ -225,6 +226,11 @@ const OWN_NAMES: &[&str] = &[ADD_FIELDS, RENAME_FIELD, RENAME_COLLECTION];
 /// Other operations that can have `reuse_names`.
 const OTHER_NAMES: &[&str] = &["create_collection", "set_computed"];
 const NO_NAMES: &str = "`reuse_names` must be a list with at least one name, nothing was sent";
+/// The error for [`is_empty_vector`].
+pub(crate) const EMPTY_VECTOR: &str =
+    "a vector needs the name of its model and at least one number, nothing was sent";
+const REMEMBER: &str = "remember";
+const FORGET: &str = "forget";
 
 /// What the reader of an answer must know about the changes of its request.
 #[derive(Clone, Copy)]
@@ -232,6 +238,10 @@ pub(crate) struct Sent {
     pub changes: usize,
     pub adds_fields: bool,
     pub renames: bool,
+    /// The number of the notes to remember.
+    pub notes: usize,
+    /// An answer that does not tell the notes is a wrong one.
+    pub needs_notes: bool,
 }
 
 impl Sent {
@@ -240,6 +250,8 @@ impl Sent {
         Sent {
             changes: changes.len(),
             adds_fields: has(&[ADD_FIELDS]),
+            notes: changes.iter().filter(|change| change.op == REMEMBER).count(),
+            needs_notes: false,
             renames: has(&[RENAME_FIELD, RENAME_COLLECTION]),
         }
     }
@@ -283,6 +295,9 @@ impl Change {
     /// The server compares only these fields, and it refuses a computed field and one with the type `json`. For a
     /// file, give its [`FileHash`](crate::FileHash), or `Null` for no file. An older server refuses a file
     /// here. Do not send the same change again after `RecordChanged`: read the record again first.
+    ///
+    /// The hash in an answer is `None` when the server did not tell it. As a value, `None` becomes null, which means
+    /// "no file". So check for `None` first.
     ///
     /// ```
     /// use lobsterdb::{Change, Record};
@@ -406,6 +421,21 @@ impl Change {
         self
     }
 
+    /// Saves a note in the agent memory, together with the other changes of the write. For one note alone, use
+    /// [`Client::remember`](crate::Client::remember), which tells more.
+    ///
+    /// Here the rules of [`Client::write`](crate::Client::write) hold. So with
+    /// [`Options::write_keys`](crate::Options::write_keys), the client can send the write again.
+    pub fn remember(note: NewNote) -> Self {
+        Self::operation(REMEMBER, note.args)
+    }
+
+    /// Deletes a note of the agent memory, but only when it still has this version. See
+    /// [`Client::forget`](crate::Client::forget).
+    pub fn forget(id: i64, version: i64) -> Self {
+        Self::operation(FORGET, [("id", id.to_string().into()), ("version", version.into())])
+    }
+
     /// Takes back an earlier change.
     pub fn undo(change: i64) -> Self {
         Self::operation("undo", [("change", change.into())])
@@ -423,6 +453,7 @@ impl Change {
         if self.op.is_empty() {
             return Err(Error::refuse("it has no operation"));
         }
+        self.check_version()?;
         let mut object = ObjectWriter::start(out);
         json::write_text(object.name("op"), &self.op);
         for (name, value) in &self.args {
@@ -447,6 +478,17 @@ impl Change {
                 ("record" | "expected", Value::Record(fields)) => fields.get("id"),
                 _ => None,
             };
+            let has_wrong_link = match (name.as_str(), value) {
+                ("links", Value::List(ids)) => {
+                    self.op == REMEMBER && ids.iter().any(is_wrong_number)
+                }
+                _ => false,
+            };
+            if has_wrong_link {
+                return Err(Error::refuse(
+                    "the id of a linked note must be more than 0, without a sign or a zero in front",
+                ));
+            }
             if number.is_some_and(is_wrong_number) {
                 return Err(Error::refuse(
                     "the number of a record or a change must be more than 0, without a sign or a zero in front",
@@ -457,6 +499,64 @@ impl Change {
         object.end();
         Ok(())
     }
+
+    /// Without a version, the server would delete each version of a note. So `forget` always needs one, also as an
+    /// [`Change::operation`]. A `remember` can leave out `replaces`, but a wrong one is an error too.
+    fn check_version(&self) -> Result<(), Error> {
+        if self.op == FORGET && !self.args.get("version").is_some_and(is_version) {
+            return Err(Error::refuse(
+                "version must be the number that recall gave. Read the note again with recall",
+            ));
+        }
+        if self.op == REMEMBER && self.args.get("replaces").is_some_and(|value| !is_version(value))
+        {
+            return Err(Error::refuse(
+                "replaces must be the version that recall gave. Read the note again with recall",
+            ));
+        }
+        let is_lost = |(name, value): (&String, &Value)| {
+            !["topic", "text"].contains(&name.as_str()) && is_blank(value)
+        };
+        if self.op == REMEMBER && self.args.iter().any(is_lost) {
+            return Err(Error::refuse(
+                "an optional part of the note is empty or null, nothing was sent. Leave it out if you do not want it",
+            ));
+        }
+        if self.op == REMEMBER && self.args.get("vector").is_some_and(is_empty_vector) {
+            return Err(Error::refuse(EMPTY_VECTOR));
+        }
+        Ok(())
+    }
+}
+
+/// Tells if a value is null or a text without a visible character. The server reads both in a note as "left out", so a
+/// note that lost its space this way would be for everybody.
+pub(crate) fn is_blank(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::String(text) => text.trim().is_empty(),
+        Value::Json(json) => serde_json::from_str::<Option<String>>(json.as_str())
+            .is_ok_and(|text| text.is_none_or(|text| text.trim().is_empty())),
+        _ => false,
+    }
+}
+
+/// Tells if a value is a vector without a model or without a number, which finds nothing.
+pub(crate) fn is_empty_vector(value: &Value) -> bool {
+    let Value::Record(vector) = value else { return false };
+    let has_no_values = matches!(vector.get("values"), Some(Value::List(all)) if all.is_empty());
+    has_no_values || vector.get("model").is_some_and(is_blank)
+}
+
+/// Tells if the JSON of a value is a number that can be the version of a note. A text is not one.
+fn is_version(value: &Value) -> bool {
+    let mut raw = String::new();
+    // A value that has no JSON is not a version.
+    if value.write(&mut raw, 0).is_err() {
+        return false;
+    }
+    let raw = raw.trim();
+    is_digits(raw) && !raw.starts_with('0') && raw.parse::<i64>().is_ok()
 }
 
 /// Tells if a value is an object with at least one member. The value of the member can be null.
@@ -591,7 +691,7 @@ pub(crate) fn history_body(part: &HistoryRequest) -> Result<String, Error> {
     check_size(body)
 }
 
-fn check_size(body: String) -> Result<String, Error> {
+pub(crate) fn check_size(body: String) -> Result<String, Error> {
     if body.len() > MAX_REQUEST {
         return Err(Error::refuse("a request can have at most 4 MiB"));
     }
