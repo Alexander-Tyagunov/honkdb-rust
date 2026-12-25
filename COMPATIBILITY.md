@@ -12,7 +12,7 @@ Without the right header, each call fails with the code `request_check_failed`, 
 An old server is not the only possible cause: a proxy can remove the header or mix up answers. No option turns the
 check off.
 
-The tests are written for this version of LobsterDB. They have not run with it yet:
+The tests ran with this version of LobsterDB:
 
 | | |
 | --- | --- |
@@ -84,15 +84,13 @@ these two crates.
 
 ## Tested
 
-On 2026-12-24, `scripts/check.sh` passed for an earlier version of this client, on macOS with an ARM processor, with
-Rust 1.88.0 and commit `53f76d83ab85d01c16a49db8d714403e9bb116c5e588160e3fbdf5682c4ffc3b` of LobsterDB. This included
-the tests with a real server, the shared cases 1.1 that this client can run, and the examples.
+On 2026-12-25, `scripts/check.sh` passed on macOS 27.3 with an ARM processor, with Rust 1.100.1 and the commit of
+LobsterDB above. This included the tests with a real server, the shared cases that this client can run, and the
+examples.
 
 Not tested:
 
-- LobsterDB 0.2.0 and the shared cases 1.4
-- `edit`, `try_edit` and `Change::expected`, which are newer than this run
-- The present reader of JSON, with its limits for time and levels, which is newer too
+- A released LobsterDB 0.2.0
 - Rust 1.85
 - Linux and Windows
 
