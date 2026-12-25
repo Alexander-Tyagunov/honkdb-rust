@@ -21,5 +21,8 @@ client cannot do. In short:
   `Options::write_keys`, and then with the same random key, so that the server saves it only once. The key is in no
   error, no summary and no log.
 
+- The hash of a file is as private as the file. It is in no error and no summary, and an upload sends it in a header and
+  not in the address, because a proxy can write addresses to its log.
+
 The name and the content of a file, and all values, come from the persons who saved them. Check them before you use
 them as a path, a command or HTML.

@@ -125,7 +125,9 @@ thing outside the database. Do that after `edit` has returned.
 - `try_edit` has a function that returns a `Result`. Its error ends the call, and nothing is written.
 - One time limit holds for the whole call with all runs, 40 s without an option. The time of the function counts, but
   the client cannot stop the function.
-- Fields with the type `file` or `json` do not work. The server also refuses computed fields, after the function ran.
+- Fields with the type `file` or `json` do not work: the call ends before the function runs. For a file, see
+  [Replace only the expected file](#replace-only-the-expected-file). The server also refuses computed fields, after the
+  function ran.
 - These names do not work: a field `id`, a field `not`, `true`, `false` or `null`, and a collection `select` or `from`.
   Capital letters make a difference only for `id`: a field `ID` works. For such a field, use `Change::expected`.
 
@@ -150,7 +152,9 @@ When a record has other values now, the server saves nothing of the write. The e
 the same write again.
 
 `expected` needs at least one field: with an empty record or null in its place, the client sends nothing and returns an
-error. A field in it can be null, which means that the field was empty.
+error. A field in it can be null, which means that the field was empty. For a field with the type `file`, the value is
+the [hash](#files) of the file, or null for no file. An older server refuses a file there. A field with the type `json`
+does not work.
 
 Without `expected`, an update means "set this, whatever is there".
 
@@ -196,10 +200,61 @@ in the answer.
 
 `saved.defaults` can leave out a new record. Use its `id` to find the record, and not its position.
 
+`saved.other` and `preview.other` have the members of the answer that this version of the client does not read, by name
+and with their exact JSON. A newer server can warn you there. `{:?}` shows only the names of these members, and no error
+has them. They can have data, so do not write their values to a log.
+
+### Add fields to a collection
+
+`Change::add_fields` adds fields to a collection that exists. **The engine marks this operation as a draft**, so its
+form can still change. A server that has it lists `add_fields` in `schema_changes` of `db.info()`. The client does not
+check this itself, and a server without the operation refuses the write.
+
+```text
+let country = Record::from([("name", "country".into()), ("type", "string".into())]);
+let add = Change::add_fields("bills", vec![country])
+    .fill(Record::from([("country", "DE".into())]));
+let plan = db.dry_run(&[add.clone()], &WriteOptions::new())?;
+for field in &plan.added_fields {
+    println!("{}: {} records get a value", field.field, field.filled);
+}
+db.write(&[add], &WriteOptions::new())?;
+```
+
+- A field has the same form as in `create_collection`.
+- **Without `fill`, the records that exist get null**, also when the field has a `default`. The client refuses an empty
+  `fill`. A null for a field in `fill` goes to the server, and the server refuses it.
+- No operation removes or renames a field, so do a dry run first.
+- **A role of the database that can use the collection can use the new field at once.** When there is such a role, the
+  server saves nothing, and the error is `Kind::RolesCanUse` with the code `roles_can_use`.
+
+After `Kind::RolesCanUse`, do a dry run and show a person `visible_to_roles` and `writable_by_roles` of each field. When
+this person agrees, send the write with `.roles_can_use(true)`. A program must not decide this itself, and the client
+never sets the option. Another `fill`, or a field without `required`, does not help.
+
+| `visible_to_roles`, `writable_by_roles` | Meaning |
+| --- | --- |
+| `Some(Roles::Names(names))` | These roles can do it, and no role with an empty list. Only `admin` gets names |
+| `Some(Roles::Yes)` | At least one role can do it. The server does not tell this token which one |
+| `Some(Roles::No)` | No role can do it |
+| `None` | Not told. This is so after a real write. It does not mean "no role" |
+
+**A second link to the same collection breaks queries.** When `orders` has one link to `products`,
+`products | where has(orders)` works. With a second link, it is an error, because it must name the link. `second_links`
+has each new link that does this, and `use_instead` has the condition that finds the same as before, such as
+`has(orders.product)`. A dry run shows this before you save the field.
+
+`saved.added_fields` and `saved.second_links` are empty when the write added nothing. **They are `None` when
+`saved.replayed` is true. This means "not told", and not that nothing was added.** See
+[Send a write again](#send-a-write-again).
+
 ### Unknown outcome
 
 After `Kind::UnknownOutcome`, the changes can be saved or not. This happens when a byte of the request perhaps
 left the client, and no clear answer came. Without the option in the next part, the client never sends a write again.
+
+It also happens when the server gives an error with a code that this version of the client does not know. A newer server
+can have codes for a write that is saved, but whose result it cannot show. `error.code()` has the code.
 
 `dry_run` gives this error too when the answer does not say that it was a dry run. Then the server perhaps does not
 know dry runs, and saved the changes.
@@ -215,7 +270,8 @@ the error ends with "nothing was sent" or "nothing was saved". Then nothing is s
 With `Options::new().write_keys(true)`, the client can send a write again when its answer was lost. This is for `write`
 and `edit`, and not for `upload_file` and `backup`. Each write, and each run of `edit`, gets its own random key. The
 server keeps the key together with the changes, so it saves them only once. When an earlier try was saved, the server
-repeats its answer. Then `saved.replayed` is true, and the answer has no `defaults` and no `triggers`.
+repeats its answer. Then `saved.replayed` is true, and the answer has no `defaults`, no `triggers`, no `added_fields`
+and no `second_links`.
 
 Turn keys on only if the server's clock is kept right automatically. If the server's clock jumps forward, a repeated
 write can be saved twice.
@@ -270,6 +326,41 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+### The hash of a file
+
+`file.sha256` of a download and of a `Value::File` is the SHA-256 of the content. It is `None` when an older server does
+not send it.
+
+**A hash is as private as the file.** Who has a hash and a copy of some file can find out that both are the same. So
+`{:?}` and the errors of the client never show a hash. Only `as_str()` does. Do not write it to a log.
+
+`download_file` calculates the hash of the bytes that it got and compares it with the one of the server. When they are
+different, you get the code `file_hash_mismatch` and not the content. Without a hash of the server, there is nothing to
+compare. The client has no download into a file or a stream, so you never get a part of a file before this check.
+
+### Replace only the expected file
+
+`upload_file` replaces the file that is there, whatever it is. `upload_file_expecting` saves the new file only when the
+field still has the file that you read, or no file. **The engine marks this as a draft.** An older server refuses it.
+
+```text
+let place = FilePlace::new("bills", 7, "scan");
+let Some(hash) = db.download_file(&place)?.sha256 else {
+    return Err("the server is too old".into());
+};
+db.upload_file_expecting(&place, &NewFile::new("scan.txt", "new"), &ExpectedFile::Hash(hash))?;
+```
+
+- `ExpectedFile::NoFile` means that the field must have no file. A hash that is missing in an answer does not mean this.
+- When another file is there now, nothing is saved, and the error is `Kind::RecordChanged`. Read the file again and
+  decide again.
+- **The server compares only the content**, and not the name or the media type.
+- The client never sends an upload again. After `Kind::UnknownOutcome`, read the file or its hash again. This shows what
+  is saved now, but not who saved it. `FileHash::of` calculates the hash of your own content for this.
+- To remove only the expected file, use `Change::update` with null for the field, and `expected` with the hash.
+
+### Limits
+
 A file can have at most 25 MiB. `upload_file` saves a file in a record that exists. In a `write`, the whole
 request with its files can have at most 4 MiB, and 200,000 values in its JSON. A server with less than 512 MiB of memory
 takes at most 1 MiB and 120,000 values. It refuses more with the code `request_too_large`.
@@ -289,13 +380,14 @@ The changes of one `write` can read and write at most 128 MiB of records, and th
 | `Timeout` | There was no answer in time |
 | `Auth` | The server does not accept the token, or its role does not permit the call |
 | `Request` | The client or the server refused the input. Nothing was saved |
-| `RecordChanged` | The record does not have the expected values any more. Nothing was saved |
+| `RecordChanged` | The record or the file is not the expected one any more. Nothing was saved |
+| `RolesCanUse` | Roles of the database would see or write a new field, and a person must decide. Nothing was saved |
 | `Busy` | The server has no place for the call now |
 | `Server` | The server failed |
 | `Protocol` | The answer is not a valid one of a LobsterDB server |
-| `UnknownOutcome` | A write was sent, and it can be saved or not |
+| `UnknownOutcome` | A write was sent, and it can be saved or not. A code that the client does not know has it too |
 
-`error.code()` is the reason for programs, such as `not_unique`. Four codes come from the client:
+`error.code()` is the reason for programs, such as `not_unique`. Five codes come from the client:
 
 - `answer_too_large`: the answer goes over a limit of this client. The text of the error has the limit. A result can
   have 100,000 rows, 10,000 columns and 4,000,000 values. A history can have 10,000 entries, and the records in an
@@ -306,12 +398,13 @@ The changes of one `write` can read and write at most 128 MiB of records, and th
 - `request_check_failed`: the server did not return the check value of the request correctly. Perhaps a proxy removed
   it or mixed up two answers, or the server is older than LobsterDB 0.2.0. See
   [Connections and safety](#connections-and-safety) and [Compatibility](../COMPATIBILITY.md).
+- `file_hash_mismatch`: the content of a download does not have the hash that the server sent with it.
 
 A read gives `Protocol` with these codes, and a write that was sent gives `UnknownOutcome`.
 
 `edit` also gives the code `record_not_found` itself, when its read finds no record. Then `error.status()` is `None`.
 
-An error with the kind `RecordChanged` has no text of the server.
+An error with the kind `RecordChanged` or `RolesCanUse` has no text of the server.
 
 The text of an error never has a value, the token, the address or a text of the server. `server_message()` and
 `server_hint()` have the text of the server, if it sent one. It can have data, so do not log it.
@@ -340,8 +433,8 @@ A small gap stays: the computer can fall asleep between this check and the sendi
 the sleep. `Change::expected` protects newer data then: the server saves nothing when the record has other values now.
 `edit` always does this.
 
-The client repeats only `describe`, `query`, `history`, `download_file`, `health` and `ready`, with at most three
-attempts:
+The client repeats only `info`, `describe`, `query`, `history`, `download_file`, `health` and `ready`, with at most
+three attempts:
 
 - after a connection that failed or broke, but not after an error of TLS, such as a wrong certificate,
 - after a busy server that gives a time in `Retry-After`. The client waits at most 10 s for it. `ready` does not
@@ -353,6 +446,21 @@ attempts:
 
 `edit` repeats its reads in the same way as `query`. Only after the certain answer that the record
 changed, it starts a new run with a new read. Before that, it waits a random time of at most 20, 40, 80 and 160 ms.
+
+## What the server can do
+
+`db.info()` asks the server for its version and for `schema_changes`, the operations that change the fields of a
+collection. The list is empty for an older server, and it can have names that this version of the client does not know.
+`key_life` tells how long the server keeps the key of a write, and it is `None` when the server has no keys. Each call
+asks the server again. The engine marks this answer as a draft.
+
+```text
+if !db.info()?.schema_changes.iter().any(|name| name == "add_fields") {
+    return Err("this server is too old to add fields".into());
+}
+```
+
+Do not compare versions to find out what a server can do.
 
 ## Connections and safety
 
