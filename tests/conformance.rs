@@ -4,8 +4,9 @@
 //! where. Do not change them here.
 //!
 //! The client shows an answer with its own types, so a test sees less than the bytes of the answer:
-//! - It does not see the headers, apart from the name of a file. The client checks the others itself.
+//! - It does not see the headers, apart from the name and the hash of a file. The client checks the others itself.
 //! - It does not see `state`, the `types` of a write and `detail`, because the client does not give them.
+//! - Of `/v1/info`, it sees only `schema_changes` and how long the server keeps the key of a write.
 //! - An amount is equal to another text of the same number, such as `24.5` and `24.50`.
 #![allow(clippy::expect_used, clippy::indexing_slicing, clippy::panic, clippy::unwrap_used)]
 
@@ -19,36 +20,67 @@ use std::time::Duration;
 use common::real::RealServer;
 use common::{Reply, Request, SAVED, Server, TOKEN};
 use lobsterdb::{
-    Change, Client, Decimal, Error, FilePlace, HistoryRequest, Kind, NewFile, Param, Query,
-    QueryResult, Record, State, Value, WriteOptions,
+    AddedField, Change, Client, Decimal, Error, ExpectedFile, FileHash, FilePlace, HistoryRequest,
+    Kind, NewFile, Param, Query, QueryResult, Record, Roles, SecondLink, State, Value,
+    WriteOptions,
 };
 use serde_json::value::RawValue;
 use serde_json::{Value as Json, json};
 
 /// The version of the cases that this file knows.
-const VERSION: &str = "1.4";
+const VERSION: &str = "1.6";
 
 const NO_CALL: &str = "the client has no call for this route or this method";
 const OWN_HEADERS: &str = "a caller cannot set or change this header";
 const OWN_CHECK: &str =
     "the client makes its own check value. tests/safety.rs and tests/server.rs test it";
+const OWN_TOKEN: &str = "the client sends its token only in the usual header";
+const NOT_SHOWN: &str = "the client does not give this part of the answer to a caller";
 const OWN_JSON: &str = "the client writes the JSON itself, so it cannot send this body";
 const OWN_LIMIT: &str = "the client refuses this input before it sends it";
 const OWN_TYPE: &str = "the client always sends the type of a decimal or a float in its right form";
-/// [`the_client_refuses_these_cases_itself`] sends these, and those with [`OWN_ID`].
+/// [`the_client_refuses_these_cases_itself`] sends these, and those with the next three reasons.
 const OWN_EXPECTED: &str = "the client refuses an `expected` without a field before it sends it";
 const OWN_ID: &str = "the client refuses this id before it sends it";
+const OWN_FILL: &str = "the client refuses a `fill` that is null before it sends it";
+const OWN_HASH: &str = "the client refuses this hash before it sends it";
+/// `the_two_parts_of_a_comparison_go_together` in tests/files.rs tests it.
+const OWN_COMPARISON: &str =
+    "the client always writes both parts of a comparison itself, and only for an upload";
 const NUMBER_ID: &str = "an id is an integer here, so it cannot have a zero in front";
 const NO_KEY: &str = "the client makes its own Idempotency-Key";
 const OTHER_CASE: &str = "it looks at the result of a case that the client cannot send";
 
 /// Each case that does not run, with its file and the reason. Each other case runs.
 const SKIPPED: &[(&str, &str, &[&str])] = &[
+    ("add_fields", NO_KEY, &["add fields: a fill", "add fields: the same request again"]),
+    (
+        "add_fields",
+        OTHER_CASE,
+        &[
+            "add fields: read them",
+            "add fields: a field that is there",
+            "add fields: unique with a fill",
+        ],
+    ),
+    ("add_fields", NO_CALL, &["add fields: not in a load"]),
+    ("add_fields", OWN_FILL, &["add fields: null as the fill"]),
+    ("connection", NOT_SHOWN, &["the address of the server"]),
     (
         "connection",
         NO_CALL,
         &[
-            "the address of the server",
+            "the question of a browser before a request",
+            "no such route",
+            "the route comes before the host",
+            "the host comes before the method",
+            "the method comes before the origin",
+        ],
+    ),
+    (
+        "connection",
+        OWN_HEADERS,
+        &[
             "another port of the address",
             "the address of IPv6",
             "localhost with the port",
@@ -67,17 +99,6 @@ const SKIPPED: &[(&str, &str, &[&str])] = &[
             "a foreign name in the request line",
             "a web page",
             "a page without an address",
-            "the question of a browser before a request",
-            "no such route",
-            "the route comes before the host",
-            "the host comes before the method",
-            "the method comes before the origin",
-        ],
-    ),
-    (
-        "connection",
-        OWN_HEADERS,
-        &[
             "health with a foreign name",
             "ready with a foreign name",
             "the origin comes before the token",
@@ -128,6 +149,19 @@ const SKIPPED: &[(&str, &str, &[&str])] = &[
             "export: no token",
         ],
     ),
+    (
+        "files",
+        OWN_COMPARISON,
+        &[
+            "the header without the part of the address",
+            "the header beside a null",
+            "the part of the address without the header",
+            "the header twice",
+            "a hash in the address",
+            "a comparison in a download",
+        ],
+    ),
+    ("files", OWN_HASH, &["an empty header", "a hash with capital letters"]),
     ("hidden_schema", NO_CALL, &["the schema of a role"]),
     (
         "load",
@@ -161,7 +195,6 @@ const SKIPPED: &[(&str, &str, &[&str])] = &[
         "labels",
         NO_CALL,
         &[
-            "the server has labels",
             "a dry run with labels",
             "a role cannot create a collection",
             "a role gets the same for a hidden name",
@@ -179,6 +212,7 @@ const SKIPPED: &[(&str, &str, &[&str])] = &[
             "no labels in a repeated answer",
         ],
     ),
+    ("labels", NOT_SHOWN, &["the server has labels"]),
     (
         "labels",
         OTHER_CASE,
@@ -198,11 +232,7 @@ const SKIPPED: &[(&str, &str, &[&str])] = &[
             "load: no part of a load that failed",
         ],
     ),
-    (
-        "repeat",
-        NO_CALL,
-        &["the server keeps keys", "a load with the key", "a load", "the same load again"],
-    ),
+    ("repeat", NO_CALL, &["a load with the key", "a load", "the same load again"]),
     (
         "repeat",
         NO_KEY,
@@ -228,15 +258,14 @@ const SKIPPED: &[(&str, &str, &[&str])] = &[
         ],
     ),
     ("repeat", OTHER_CASE, &["it is there one time", "the first one goes away", "a purge"]),
+    ("request_check", NO_CALL, &["an export", "no such route"]),
+    ("request_check", NOT_SHOWN, &["the server supports the check"]),
     (
         "request_check",
-        NO_CALL,
+        OWN_CHECK,
         &[
-            "the server supports the check",
             "a read",
             "another value",
-            "an export",
-            "no such route",
             "a foreign host",
             "no token",
             "too short",
@@ -246,12 +275,6 @@ const SKIPPED: &[(&str, &str, &[&str])] = &[
             "an empty value",
             "two times",
             "the token comes before a wrong value",
-        ],
-    ),
-    (
-        "request_check",
-        OWN_CHECK,
-        &[
             "health",
             "a query",
             "a file",
@@ -264,7 +287,7 @@ const SKIPPED: &[(&str, &str, &[&str])] = &[
         ],
     ),
     ("request_check", OTHER_CASE, &["the refused write saved nothing"]),
-    ("requests", NO_CALL, &["the limits for a client"]),
+    ("requests", NOT_SHOWN, &["the limits for a client"]),
     (
         "requests",
         OWN_HEADERS,
@@ -318,17 +341,10 @@ const SKIPPED: &[(&str, &str, &[&str])] = &[
     ("tokens", "the client always sends a token to this route", &["no token"]),
     (
         "tokens",
-        NO_CALL,
-        &[
-            "a token in the address",
-            "a token in a cookie",
-            "another scheme",
-            "two tokens",
-            "write cannot read the metrics",
-            "too many wrong tokens",
-            "a correct token still works",
-        ],
+        OWN_TOKEN,
+        &["a token in the address", "a token in a cookie", "another scheme", "two tokens"],
     ),
+    ("tokens", NO_CALL, &["write cannot read the metrics"]),
     (
         "values",
         NO_CALL,
@@ -526,12 +542,19 @@ fn send(db: &Client, case: &Json) -> Result<Json, Error> {
             assert!(known.contains(&&**member), "{}: no call has {member}", name(case));
         }
     };
+    let mut members = members_of(path);
+    let expected = members.remove("expected");
     let place = || {
-        let members = members_of(path);
         assert_eq!(members.len(), 3, "{path}");
         FilePlace::new(members["collection"], members["id"].parse().unwrap(), members["field"])
     };
     match (method, route) {
+        ("GET", "/v1/info") => {
+            let info = db.info()?;
+            let seconds = info.key_life.map(|life| life.as_secs());
+            let idempotency = seconds.map(|seconds| json!({ "seconds": seconds }));
+            Ok(json!({ "schema_changes": info.schema_changes, "idempotency": idempotency }))
+        }
         ("POST", "/v1/query") => {
             only(&["max_rows", "params", "query"]);
             let mut query = Query::new(body["query"].as_str().unwrap());
@@ -568,12 +591,15 @@ fn send(db: &Client, case: &Json) -> Result<Json, Error> {
                     }
                     shown
                 });
-                return Ok(json!({
+                let mut shown = json!({
                     "committed": false,
                     "dry_run": true,
                     "records": records.collect::<Vec<_>>(),
                     "more": result.more,
-                }));
+                });
+                show_schema(&mut shown, &result.added_fields, &result.second_links);
+                assert!(result.other.is_empty(), "{}: {result:?}", name(case));
+                return Ok(shown);
             }
             let result = db.write(&changes, &WriteOptions::new())?;
             // The server writes "0" for a new record without an id.
@@ -591,6 +617,14 @@ fn send(db: &Client, case: &Json) -> Result<Json, Error> {
                 });
                 shown["defaults"] = defaults.collect();
             }
+            // Only a repeated answer does not tell them, and no case that runs has one.
+            show_schema(&mut shown, &result.added_fields.unwrap(), &result.second_links.unwrap());
+            assert!(
+                result.other.is_empty(),
+                "{}: new members {:?}",
+                name(case),
+                result.other.keys()
+            );
             Ok(shown)
         }
         ("POST", "/v1/history") => {
@@ -616,17 +650,70 @@ fn send(db: &Client, case: &Json) -> Result<Json, Error> {
             Ok(json!({ "changes": changes.collect::<Json>(), "more": history.more }))
         }
         ("GET", "/v1/file") => {
+            assert_eq!(expected, None, "{}: no call has this", name(case));
             let file = db.download_file(&place())?;
-            Ok(json!({ "name": file.name, "text": String::from_utf8(file.content).unwrap() }))
+            Ok(json!({
+                "name": file.name,
+                "text": String::from_utf8(file.content).unwrap(),
+                "sha256": file.sha256.as_ref().map(FileHash::as_str),
+            }))
         }
         ("PUT", "/v1/file") => {
             let name = decode(header(case, "Lobster-File-Name").unwrap());
             let mut file = NewFile::new(name, joined_parts(case));
             file.media_type = header(case, "Content-Type").map(str::to_owned);
-            db.upload_file(&place(), &file).map(shown_change)
+            let expected = match expected {
+                None => return db.upload_file(&place(), &file).map(shown_change),
+                Some("null") => ExpectedFile::NoFile,
+                Some(part) => {
+                    assert_eq!(part, "sha256", "{}: no call has this", name(case));
+                    ExpectedFile::Hash(header(case, "Lobster-File-Expected").unwrap().parse()?)
+                }
+            };
+            db.upload_file_expecting(&place(), &file, &expected).map(shown_change)
         }
         ("POST", "/v1/backup") => db.backup().map(|backup| json!({ "records": backup.records })),
         _ => panic!("{}: the client has no call for {method} {route}", name(case)),
+    }
+}
+
+/// Adds what a write or a dry run tells about new fields. The server leaves out an empty list.
+fn show_schema(shown: &mut Json, added: &[AddedField], links: &[SecondLink]) {
+    let shown_roles = |roles: &Roles| match roles {
+        Roles::Names(names) => json!(names),
+        Roles::Yes => true.into(),
+        Roles::No => false.into(),
+        _ => panic!("the client has a new form of the roles"),
+    };
+    if !added.is_empty() {
+        let added = added.iter().map(|field| {
+            let mut shown = json!({
+                "collection": field.collection,
+                "field": field.field,
+                "filled": field.filled,
+            });
+            for (member, roles) in [
+                ("visible_to_roles", &field.visible_to_roles),
+                ("writable_by_roles", &field.writable_by_roles),
+            ] {
+                if let Some(roles) = roles {
+                    shown[member] = shown_roles(roles);
+                }
+            }
+            shown
+        });
+        shown["added_fields"] = added.collect();
+    }
+    if !links.is_empty() {
+        let links = links.iter().map(|link| {
+            json!({
+                "collection": link.collection,
+                "field": link.field,
+                "target": link.target,
+                "use": link.use_instead,
+            })
+        });
+        shown["second_links"] = links.collect();
     }
 }
 
@@ -647,6 +734,12 @@ fn shown_value(value: &Value) -> Json {
         // `fits` compares the number, and not its text.
         Value::Decimal(value) => json!({ "$decimal": value.as_str() }),
         Value::String(value) => value.as_str().into(),
+        Value::File(file) => json!({
+            "name": file.name,
+            "type": file.media_type,
+            "size": file.size,
+            "sha256": file.sha256.as_ref().map(FileHash::as_str),
+        }),
         _ => panic!("a case has a type that this file does not show yet: {value:?}"),
     }
 }
@@ -693,10 +786,12 @@ fn see(case: &Json, result: Result<Json, Error>) -> Seen {
         Ok(body) => return Seen { status: 200, body },
         Err(error) => error,
     };
-    let clear = [Kind::Auth, Kind::Request, Kind::RecordChanged, Kind::Busy];
+    let own = [("record_changed", Kind::RecordChanged), ("roles_can_use", Kind::RolesCanUse)];
+    let clear = [Kind::Auth, Kind::Request, Kind::RecordChanged, Kind::RolesCanUse, Kind::Busy];
     assert!(clear.contains(&error.kind()), "{}: {error}", name(case));
-    let is_changed = error.code() == Some("record_changed");
-    assert_eq!(error.kind() == Kind::RecordChanged, is_changed, "{}", name(case));
+    for (code, kind) in own {
+        assert_eq!(error.kind() == kind, error.code() == Some(code), "{}", name(case));
+    }
     let status = error.status().unwrap_or_else(|| panic!("{}: {error}", name(case)));
     let mut shown = json!({ "code": error.code(), "message": error.server_message() });
     if let Some(hint) = error.server_hint() {
@@ -770,6 +865,7 @@ fn problems(case: &Json, got: &Seen) -> Vec<String> {
                 let (_, name) = wanted.as_str().unwrap().split_once("UTF-8''").unwrap();
                 check(got.body["name"] == decode(name), "the name of the file");
             }
+            "lobster-file-sha256" => check(got.body["sha256"] == *wanted, "the hash of the file"),
             // The client refuses a file with another type.
             "content-type" => check(wanted == "application/octet-stream", "header content-type"),
             // This one is only for browsers.
@@ -788,7 +884,7 @@ fn without_id(case: &Json, seen: &Seen) -> Seen {
     let id = in_body.or_else(|| members_of(case["path"].as_str().unwrap()).get("id").copied());
     let mut seen = seen.clone();
     if let (Some(id), Some(message)) = (id, seen.body.pointer_mut("/error/message")) {
-        // The client drops the message of `record_changed`.
+        // The client drops the message of `record_changed` and `roles_can_use`.
         let Some(mut text) = message.as_str().map(str::to_owned) else { return seen };
         for word in ["record", "orders"] {
             text = text.replace(&format!("{word} {id}"), &format!("{word} $id"));
@@ -897,7 +993,10 @@ macro_rules! files {
     };
 }
 
-files!(connection expected export hidden hidden_schema labels load rate repeat request_check requests schema tokens values);
+files!(
+    add_fields connection expected export files hidden hidden_schema labels load rate repeat request_check requests
+    schema tokens values
+);
 
 /// The names of the files in the folder, in the order of the alphabet.
 fn names() -> BTreeSet<String> {
@@ -906,10 +1005,7 @@ fn names() -> BTreeSet<String> {
 }
 
 fn sha256(name: &str) -> String {
-    // The client has this function already, so the tests need no other crate for it.
-    let suite = rustls::crypto::aws_lc_rs::cipher_suite::TLS13_AES_128_GCM_SHA256.tls13().unwrap();
-    let sum = suite.common.hash_provider.hash(&fs::read(folder().join(name)).unwrap());
-    sum.as_ref().iter().map(|byte| format!("{byte:02x}")).collect()
+    FileHash::of(&fs::read(folder().join(name)).unwrap()).as_str().to_owned()
 }
 
 #[test]
@@ -967,7 +1063,7 @@ fn each_file_and_each_case_is_known() {
 #[test]
 fn the_client_refuses_these_cases_itself() {
     let server = Server::start(|request| Reply::json(request, SAVED));
-    let is_refused = |reason: &str| [OWN_EXPECTED, OWN_ID].contains(&reason);
+    let is_refused = |reason: &str| [OWN_EXPECTED, OWN_ID, OWN_FILL, OWN_HASH].contains(&reason);
     for (file, _, names) in SKIPPED.iter().filter(|(_, reason, _)| is_refused(reason)) {
         let content = read_json(&format!("{file}.json"));
         for case in list(&content["cases"]).iter().filter(|case| names.contains(&name(case))) {
@@ -1028,6 +1124,8 @@ fn check_request(case: &Json, token: &str, request: &Request) {
         let (header, value) = (header[0].as_str().unwrap(), header[1].as_str());
         assert_eq!(request.header(header), value, "{name}");
     }
+    let expected = "Lobster-File-Expected";
+    assert_eq!(request.header(expected), header(case, expected), "{name}");
 }
 
 /// Each operation of the contract, with its `x-read`. The file has one form, so no YAML parser is necessary.
@@ -1062,24 +1160,24 @@ fn operations() -> BTreeMap<(String, String), bool> {
 #[test]
 fn the_client_repeats_exactly_the_reads_of_the_contract() {
     // Operations without a call in this client. A new one in the contract must come here or into the client.
-    let no_call = [
-        ("GET", "/metrics"),
-        ("GET", "/v1/info"),
-        ("GET", "/v1/schema"),
-        ("POST", "/v1/export"),
-        ("POST", "/v1/load"),
-    ];
+    let no_call =
+        [("GET", "/metrics"), ("GET", "/v1/schema"), ("POST", "/v1/export"), ("POST", "/v1/load")];
     let place = FilePlace::new("things", 1, "scan");
     let changes = [Change::delete("things", 1)];
     let none = WriteOptions::new();
     type Call<'a> = &'a dyn Fn(&Client) -> Result<(), Error>;
-    let calls: [Call<'_>; 10] = [
+    let calls: [Call<'_>; 12] = [
+        &|db| db.info().map(drop),
         &|db| db.describe().map(drop),
         &|db| db.query(&Query::new("things")).map(drop),
         &|db| db.write(&changes, &none).map(drop),
         &|db| db.dry_run(&changes, &none).map(drop),
         &|db| db.history(&HistoryRequest::default()).map(drop),
         &|db| db.upload_file(&place, &NewFile::new("a.txt", "a")).map(drop),
+        &|db| {
+            let file = NewFile::new("a.txt", "a");
+            db.upload_file_expecting(&place, &file, &ExpectedFile::NoFile).map(drop)
+        },
         &|db| db.download_file(&place).map(drop),
         &|db| db.backup().map(drop),
         &|db| db.health(),
@@ -1105,5 +1203,40 @@ fn the_client_repeats_exactly_the_reads_of_the_contract() {
             assert!(earlier.is_none_or(|earlier| earlier == is_repeated));
         }
         assert_eq!(found, contract);
+    }
+}
+
+/// The codes of the contract with their status. Each line of the list has one status.
+fn known_codes() -> Vec<(u16, String)> {
+    let contract = read("openapi.yaml");
+    let (_, codes) = contract.split_once("\n              x-known-codes:\n").unwrap();
+    let lines = codes.lines().take_while(|line| line.starts_with(&" ".repeat(16)));
+    let mut found = Vec::new();
+    for line in lines {
+        let (status, codes) = line.trim().split_once(": [").unwrap();
+        let status = status.trim_matches('"').parse().unwrap();
+        let codes = codes.strip_suffix(']').unwrap().split(", ");
+        found.extend(codes.map(|code| (status, code.to_owned())));
+    }
+    found
+}
+
+/// The client has its own list of these codes. A code that is only in one of the two lists fails here.
+#[test]
+fn only_a_code_of_the_contract_tells_that_nothing_was_saved() {
+    let write = |status: u16, code: String| {
+        let server = Server::start(move |request| Reply::error(request, status, &code));
+        let changes = [Change::delete("things", 1)];
+        let error = server.client().write(&changes, &WriteOptions::new()).unwrap_err();
+        assert_eq!(server.requests().len(), 1);
+        error.kind()
+    };
+    let codes = known_codes();
+    assert!(codes.len() > 30, "{codes:?}");
+    for (status, code) in codes {
+        let is_unknown = write(status, code.clone()) == Kind::UnknownOutcome;
+        assert_eq!(is_unknown, status == 500, "{status} {code}");
+        let later = format!("{code}_later");
+        assert_eq!(write(status, later), Kind::UnknownOutcome, "{status} {code}");
     }
 }
