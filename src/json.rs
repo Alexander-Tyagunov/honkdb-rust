@@ -12,7 +12,8 @@ use crate::scan::{self, Clock, Names, Walker};
 const MAX_ANSWER_DEPTH: usize = 131;
 
 /// The names that the client reads in an answer.
-const API_NAMES: [&str; 42] = [
+const API_NAMES: [&str; 53] = [
+    "added_fields",
     "after",
     "at",
     "before",
@@ -29,7 +30,9 @@ const API_NAMES: [&str; 42] = [
     "elapsed_us",
     "end",
     "error",
+    "field",
     "file",
+    "filled",
     "hint",
     "id",
     "idempotency",
@@ -45,16 +48,24 @@ const API_NAMES: [&str; 42] = [
     "rows",
     "scanned",
     "schema",
+    "schema_changes",
+    "second_links",
     "seconds",
+    "sha256",
     "size",
     "start",
     "states",
     "stats",
+    "target",
     "triggers",
     "truncated",
     "type",
     "types",
     "undoes",
+    "use",
+    "version",
+    "visible_to_roles",
+    "writable_by_roles",
 ];
 
 /// The body of an answer.
@@ -149,6 +160,7 @@ pub(crate) struct Object<'a>(Vec<(&'static str, Raw<'a>)>);
 impl<'a> Object<'a> {
     /// Returns nothing for a member that is missing or null.
     pub fn get(&self, name: &str) -> Option<Raw<'a>> {
+        debug_assert!(API_NAMES.contains(&name), "{name} is not in the list of the names");
         self.0
             .iter()
             .find(|(known, _)| *known == name)

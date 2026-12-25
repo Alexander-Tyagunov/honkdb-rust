@@ -25,6 +25,42 @@ pub(crate) const MAX_ATTEMPTS: u32 = 3;
 /// The server asks for 5 s. A wrong value must not hold the caller for long.
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(10);
 const FIRST_DELAY: Duration = Duration::from_millis(200);
+/// With these codes, the contract says that a write saved nothing. A server can have newer codes, and one of them
+/// could mean that the write is saved and only its result is missing.
+const NOTHING_SAVED: &[&str] = &[
+    "backup_running",
+    "broken_link",
+    "busy",
+    "check_failed",
+    "cursor_expired",
+    "disk_full",
+    "forbidden",
+    "id_exists",
+    "invalid_input",
+    "invalid_query",
+    "invalid_request",
+    "invalid_value",
+    "key_reused",
+    "method_not_allowed",
+    "no_backup_dir",
+    "not_allowed",
+    "not_found",
+    "not_unique",
+    "query_timeout",
+    "query_too_large",
+    "rate_limited",
+    "record_changed",
+    "record_not_found",
+    "request_timeout",
+    "request_too_large",
+    "required",
+    "result_too_large",
+    "roles_can_use",
+    "unauthorized",
+    "unknown_name",
+    "write_too_large",
+    "wrong_host",
+];
 
 pub(crate) const JSON: &str = "application/json";
 
@@ -44,6 +80,8 @@ pub(crate) struct Call<'a> {
     pub wants: &'static str,
     /// Is encoded already, or empty.
     pub file_name: &'a str,
+    /// The hash of the file that the server must have now, or an empty text. The address says it too.
+    pub expected_file: &'a str,
     pub max: usize,
     pub limit: Duration,
     /// It changes nothing, so a lost answer is not an unknown outcome.
@@ -299,6 +337,9 @@ impl Transport {
         if !call.file_name.is_empty() {
             headers.push(("Lobster-File-Name", call.file_name));
         }
+        if !call.expected_file.is_empty() {
+            headers.push(("Lobster-File-Expected", call.expected_file));
+        }
         RequestHead {
             method: call.method,
             path: call.path,
@@ -440,14 +481,19 @@ fn refused(call: &Call<'_>, answer: Answer<'_>) -> Failure {
     if status == 409 && error.code() == Some("record_changed") {
         error = error.record_changed();
     }
-    // Only an answer with a code tells that a write saved nothing.
-    let (has_code, is_running) = (error.code().is_some(), error.code() == Some("in_progress"));
-    let saved_nothing = has_code && !is_running && matches!(status, 400..=499 | 503 | 507);
+    if status == 409 && error.code() == Some("roles_can_use") {
+        error = error.roles_can_use();
+    }
+    // Only an answer with a code that the client knows tells that a write saved nothing.
+    let has_code = error.code().is_some();
+    let saved_nothing = matches!(status, 400..=499 | 503 | 507)
+        && error.code().is_some_and(|code| NOTHING_SAVED.contains(&code));
     if has_code {
         answer.lease.give_back();
     }
     if !call.is_read && !saved_nothing {
-        return Failure::new(error.unknown(), Again::Never);
+        let error = if has_code { error.not_clear() } else { error.unknown() };
+        return Failure::new(error, Again::Never);
     }
     let seconds =
         answer.head.only("retry-after").filter(|text| text.bytes().all(|c| c.is_ascii_digit()));

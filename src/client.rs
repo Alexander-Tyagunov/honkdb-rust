@@ -7,10 +7,10 @@ use std::time::Duration;
 
 use crate::address::{Address, Token};
 use crate::answer::{
-    self, Backup, DryRunResult, History, HistoryRequest, QueryResult, WriteResult,
+    self, Backup, DryRunResult, History, HistoryRequest, QueryResult, ServerInfo, WriteResult,
 };
 use crate::error::{Error, Kind};
-use crate::files::{self, File, FilePlace, NewFile};
+use crate::files::{self, ExpectedFile, File, FileHash, FilePlace, NewFile};
 use crate::json::Body;
 use crate::options::{self, Options};
 use crate::request::{self, Change, Query, WriteOptions};
@@ -23,6 +23,7 @@ const MAX_FILE: usize = 25 << 20;
 const MAX_STATUS: usize = 1 << 10;
 const TEXT: &str = "text/plain";
 const BYTES: &str = "application/octet-stream";
+const FILE_HASH: &str = "lobster-file-sha256";
 
 /// Talks to one server.
 ///
@@ -75,6 +76,13 @@ impl Client {
         })
     }
 
+    /// Returns what the server says about itself, such as the changes of a collection that it knows. Each call asks
+    /// the server again. The client does not use it for its own decisions.
+    pub fn info(&self) -> Result<ServerInfo, Error> {
+        let call = Call { wants: JSON, can_repeat: true, ..self.get("info", "/v1/info") };
+        self.read(&call, self.transport.send(&call)?, answer::read_info)
+    }
+
     /// Runs a query.
     pub fn query(&self, query: &Query) -> Result<QueryResult, Error> {
         let body = query.body()?;
@@ -121,8 +129,47 @@ impl Client {
 
     /// Saves a file in a record that exists. It returns the number of the change in the history. As in
     /// [`WriteResult::change`], `None` does not mean that the file is not saved.
+    ///
+    /// It replaces the file that is there now, whatever it is. [`Client::upload_file_expecting`] does not.
     pub fn upload_file(&self, place: &FilePlace, file: &NewFile) -> Result<Option<i64>, Error> {
-        let path = place.path()?;
+        self.upload(&place.path()?, "", file)
+    }
+
+    /// Is [`Client::upload_file`], but it saves the file only when the field has the expected file now, or no file.
+    /// Otherwise the error is [`Kind::RecordChanged`], and nothing was saved.
+    ///
+    /// The server compares only the content, and not the name or the media type. After [`Kind::UnknownOutcome`], a
+    /// new download shows what is saved now, but not who saved it. The client never sends an upload again.
+    ///
+    /// The engine calls this part a draft. An older server refuses the call.
+    ///
+    /// ```no_run
+    /// # use lobsterdb::{Client, ExpectedFile, FilePlace, NewFile};
+    /// # fn replace(db: &Client) -> Result<(), lobsterdb::Error> {
+    /// let place = FilePlace::new("bills", 7, "scan");
+    /// if let Some(hash) = db.download_file(&place)?.sha256 {
+    ///     let scan = NewFile::new("scan.txt", "new");
+    ///     db.upload_file_expecting(&place, &scan, &ExpectedFile::Hash(hash))?;
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn upload_file_expecting(
+        &self,
+        place: &FilePlace,
+        file: &NewFile,
+        expected: &ExpectedFile,
+    ) -> Result<Option<i64>, Error> {
+        // The hash is as private as the file, so it goes into a header. A log can have the address.
+        let (part, hash) = match expected {
+            ExpectedFile::Hash(hash) => ("sha256", hash.as_str()),
+            ExpectedFile::NoFile => ("null", ""),
+        };
+        self.upload(&format!("{}&expected={part}", place.path()?), hash, file)
+    }
+
+    /// `expected` is the hash that the server must find, or an empty text.
+    fn upload(&self, path: &str, expected: &str, file: &NewFile) -> Result<Option<i64>, Error> {
         file.check_name()?;
         if file.content.len() > MAX_FILE {
             return Err(Error::refuse("a file can have at most 25 MiB"));
@@ -137,14 +184,18 @@ impl Client {
             body: Some(&file.content),
             sends,
             file_name: &files::percent_encode(&file.name),
+            expected_file: expected,
             limit: self.file,
-            ..self.post("upload", &path, "")
+            ..self.post("upload", path, "")
         };
         self.read(&call, self.transport.send(&call)?, |body, _| answer::read_upload(body))
     }
 
     /// Returns the file of a record in memory. It saves nothing: choose the path yourself, and do not make it
     /// from [`File::name`], which comes from the person who saved the file.
+    ///
+    /// When the server sends the hash of the file, the client compares it with the content. An error with the code
+    /// `file_hash_mismatch` means that they do not fit, and then you do not get the content.
     pub fn download_file(&self, place: &FilePlace) -> Result<File, Error> {
         let path = place.path()?;
         let answer = self.transport.send(&Call {
@@ -157,8 +208,20 @@ impl Client {
         let name = answer.head.only("content-disposition").and_then(files::download_name);
         let name =
             name.ok_or_else(|| Error::protocol("download", "the answer has no valid file name"))?;
+        // An empty header or two of them is a wrong answer, and not one without a hash.
+        let sha256 = if answer.head.has(FILE_HASH) {
+            let hash = answer.head.only(FILE_HASH).and_then(|text| text.parse::<FileHash>().ok());
+            let reason = "the answer has no valid hash of the file";
+            Some(hash.ok_or_else(|| Error::protocol("download", reason))?)
+        } else {
+            None
+        };
+        let content = answer.body.bytes;
+        if sha256.as_ref().is_some_and(|sha256| *sha256 != FileHash::of(&content)) {
+            return Err(Error::file_hash_mismatch("download"));
+        }
         answer.lease.give_back();
-        Ok(File { name, content: answer.body.bytes, request_id: answer.request_id })
+        Ok(File { name, content, sha256, request_id: answer.request_id })
     }
 
     /// Makes a complete copy on the server. It needs a token with the role `admin`.
@@ -235,6 +298,7 @@ impl Client {
             sends: "",
             wants: TEXT,
             file_name: "",
+            expected_file: "",
             max: MAX_ANSWER,
             limit: self.call,
             is_read: true,

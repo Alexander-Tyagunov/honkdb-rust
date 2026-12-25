@@ -232,6 +232,7 @@ fn a_complete_answer_is_never_asked_for_again() {
     let refusals = [
         (409, "key_reused", Kind::Request),
         (409, "record_changed", Kind::RecordChanged),
+        (409, "roles_can_use", Kind::RolesCanUse),
         (400, "invalid_request", Kind::Request),
         (403, "not_allowed", Kind::Auth),
         (429, "rate_limited", Kind::Busy),
@@ -239,6 +240,8 @@ fn a_complete_answer_is_never_asked_for_again() {
         (507, "disk_full", Kind::Server),
         // The API does not promise it for this one.
         (500, "internal", Kind::UnknownOutcome),
+        // The client does not know what this one means.
+        (409, "a_code_of_later", Kind::UnknownOutcome),
     ];
     for (status, code, kind) in refusals {
         let server =
@@ -273,9 +276,11 @@ fn a_complete_answer_is_never_asked_for_again() {
 
 #[test]
 fn after_a_lost_answer_only_a_good_one_helps() {
-    let answers: [(&str, Answer); 11] = [
+    let answers: [(&str, Answer); 13] = [
         ("changed", |request| Reply::error(request, 409, "record_changed")),
         ("a used key", |request| Reply::error(request, 409, "key_reused")),
+        ("roles", |request| Reply::error(request, 409, "roles_can_use")),
+        ("a new code", |request| Reply::error(request, 409, "a_code_of_later")),
         ("the token ended", |request| Reply::error(request, 401, "unauthorized")),
         ("no right", |request| Reply::error(request, 403, "not_allowed")),
         ("wrong input", |request| Reply::error(request, 400, "invalid_request")),

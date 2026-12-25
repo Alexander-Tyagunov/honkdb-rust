@@ -59,7 +59,8 @@ impl Client {
     /// - The code `record_not_found`: there is no such record, or the token cannot see it.
     /// - [`Kind::UnknownOutcome`]: the answer to the write was lost. The function does not run again.
     ///
-    /// Fields with the type `file` or `json` do not work here.
+    /// Fields with the type `file` or `json` do not work here: the call ends before the function runs. For a file, use
+    /// [`Client::upload_file_expecting`], or an update with [`Change::expected`].
     pub fn edit(
         &self,
         collection: &str,

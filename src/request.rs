@@ -216,6 +216,8 @@ impl fmt::Debug for Param {
     }
 }
 
+const ADD_FIELDS: &str = "add_fields";
+
 /// One operation of a write.
 #[derive(Clone)]
 #[must_use]
@@ -251,8 +253,9 @@ impl Change {
     /// Give values that you read before, of at least one field. With an empty record, the write is an error and
     /// nothing is sent. [`Value::Null`] for a field means that the field was empty.
     ///
-    /// The server compares only these fields, and it refuses a computed field, and fields with the type `file` or
-    /// `json`. Do not send the same change again after `RecordChanged`: read the record again first.
+    /// The server compares only these fields, and it refuses a computed field and one with the type `json`. For a
+    /// file, give its [`FileHash`](crate::FileHash), or `Null` for no file. An older server refuses a file
+    /// here. Do not send the same change again after `RecordChanged`: read the record again first.
     ///
     /// ```
     /// use lobsterdb::{Change, Record};
@@ -265,6 +268,57 @@ impl Change {
             self.wrong = Some("only an update or a delete can have expected values");
         }
         self.args.insert("expected", values);
+        self
+    }
+
+    /// Adds fields to a collection that exists. Each field has the form of `create_collection`: a `name`, a `type`,
+    /// and rules such as `default`.
+    ///
+    /// The records that exist get null in the new fields, also when a field has a `default`. [`Change::fill`] gives
+    /// them values. A role of the database that can use the collection can use its new fields at once. So the server
+    /// refuses the write when there is such a role, with [`Kind::RolesCanUse`](crate::Kind::RolesCanUse), until a
+    /// person said yes: see [`Change::roles_can_use`].
+    ///
+    /// The engine calls this operation a draft. A server that has it says `add_fields` in
+    /// [`ServerInfo::schema_changes`](crate::ServerInfo::schema_changes).
+    ///
+    /// ```no_run
+    /// # use lobsterdb::{Change, Client, Record, WriteOptions};
+    /// # fn add(db: &Client) -> Result<(), lobsterdb::Error> {
+    /// let country = Record::from([("name", "country".into()), ("type", "string".into())]);
+    /// let add = Change::add_fields("bills", vec![country])
+    ///     .fill(Record::from([("country", "DE".into())]));
+    /// let plan = db.dry_run(&[add], &WriteOptions::new())?;
+    /// for field in &plan.added_fields {
+    ///     println!("{} of {} records get a value", field.field, field.filled);
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn add_fields(collection: &str, fields: Vec<Record>) -> Self {
+        Self::operation(ADD_FIELDS, [("collection", collection.into()), ("fields", fields.into())])
+    }
+
+    /// Gives the records that exist a value for the new fields of [`Change::add_fields`]. The client refuses an empty
+    /// record, and the server refuses [`Value::Null`] and fields with the type `json` or `file`.
+    pub fn fill(mut self, values: Record) -> Self {
+        if self.op != ADD_FIELDS {
+            self.wrong = Some("only add_fields can have a fill");
+        }
+        self.args.insert("fill", values);
+        self
+    }
+
+    /// Tells the server that a person agreed that roles of the database can use the new fields of
+    /// [`Change::add_fields`].
+    ///
+    /// Do a dry run first, and show a person `visible_to_roles` and `writable_by_roles` of each field. The client
+    /// never sets this option itself.
+    pub fn roles_can_use(mut self, has_agreed: bool) -> Self {
+        if self.op != ADD_FIELDS {
+            self.wrong = Some("only add_fields can have roles_can_use");
+        }
+        self.args.insert("roles_can_use", has_agreed);
         self
     }
 
@@ -294,6 +348,11 @@ impl Change {
             if name == "expected" && !has_fields(value) {
                 return Err(Error::refuse(
                     "`expected` must be an object with at least one field, nothing was sent",
+                ));
+            }
+            if name == "fill" && self.op == ADD_FIELDS && !has_fields(value) {
+                return Err(Error::refuse(
+                    "`fill` must be an object with at least one field, nothing was sent",
                 ));
             }
             let number = match (name.as_str(), value) {
@@ -497,7 +556,12 @@ mod tests {
     fn wrong_input_is_refused_without_its_value() {
         let one = |value: Value| Change::insert("things", Record::from([("secret", value)]));
         let deep = (0..70).fold(Value::Null, |value, _| Value::List(vec![value]));
-        let info = FileInfo { name: "secret".to_owned(), media_type: String::new(), size: 1 };
+        let info = FileInfo {
+            name: "secret".to_owned(),
+            media_type: String::new(),
+            size: 1,
+            sha256: None,
+        };
         for change in [
             one(f64::NAN.into()),
             one(f64::INFINITY.into()),

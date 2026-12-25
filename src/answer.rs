@@ -21,6 +21,29 @@ const MAX_ENTRIES: usize = 10_000;
 const MAX_FIELDS: usize = 1_000_000;
 /// The members of a change that have values of a record.
 const STATES: &[&str] = &["after", "before"];
+/// The members that [`read_write`] reads. Others come into [`WriteResult::other`].
+const WRITE_MEMBERS: &[&str] = &[
+    "added_fields",
+    "change",
+    "committed",
+    "defaults",
+    "defaults_complete",
+    "inserted_ids",
+    "second_links",
+    "triggers",
+    "types",
+];
+/// The members that [`read_dry_run`] reads. Others come into [`DryRunResult::other`].
+const DRY_RUN_MEMBERS: &[&str] = &[
+    "added_fields",
+    "committed",
+    "dry_run",
+    "more",
+    "records",
+    "second_links",
+    "triggers",
+    "types",
+];
 
 /// The answer to a query.
 #[derive(Clone, PartialEq)]
@@ -98,20 +121,141 @@ pub struct WriteResult {
     pub defaults: Vec<Defaults>,
     /// Is true when some defaults are missing here, because there are too many.
     pub are_defaults_cut: bool,
+    /// The fields that [`Change::add_fields`](crate::Change::add_fields) added. `None` means "not told", which is
+    /// so when `replayed` is true. It does not mean that nothing was added.
+    pub added_fields: Option<Vec<AddedField>>,
+    /// The new links that break queries, see [`SecondLink`]. `None` means "not told", as for `added_fields`.
+    pub second_links: Option<Vec<SecondLink>>,
     /// The triggers that ran, as JSON.
     pub triggers: Option<Json>,
     /// Is true when this is the answer to an earlier try of the same write, which the server kept. The changes
-    /// are saved one time. Such an answer has no `defaults` and no `triggers`. See
-    /// [`Options::write_keys`](crate::Options::write_keys).
+    /// are saved one time. Such an answer has no `defaults`, no `triggers`, no `added_fields` and no
+    /// `second_links`. See [`Options::write_keys`](crate::Options::write_keys).
     pub replayed: bool,
+    /// The members of the answer that this version does not read, by name, with their exact JSON. A newer server
+    /// can warn you there. They can have data.
+    pub other: BTreeMap<String, Json>,
     /// Finds the call in the log of the server.
     pub request_id: Option<String>,
 }
 
-/// Hides the values.
+/// Hides the values. It shows the names in `other`, so that a warning of a newer server does not get lost.
 impl fmt::Debug for WriteResult {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "WriteResult({} new records)", self.inserted_ids.len())
+        write!(f, "WriteResult({} new records", self.inserted_ids.len())?;
+        end_with_names(f, &self.other)
+    }
+}
+
+/// Ends a summary with the names of the members that this version does not read.
+fn end_with_names(f: &mut fmt::Formatter<'_>, other: &BTreeMap<String, Json>) -> fmt::Result {
+    if !other.is_empty() {
+        f.write_str(", other: ")?;
+        f.debug_list().entries(other.keys()).finish()?;
+    }
+    f.write_str(")")
+}
+
+/// A field that a write added to a collection, or that a dry run would add.
+#[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct AddedField {
+    /// The name of the collection.
+    pub collection: String,
+    /// The name of the field.
+    pub field: String,
+    /// The number of records that got the value from [`Change::fill`](crate::Change::fill). All others have null.
+    pub filled: i64,
+    /// The roles of the database that can read the field. Only a dry run tells it: `None` means "not told".
+    pub visible_to_roles: Option<Roles>,
+    /// The roles of the database that can write the field. Only a dry run tells it: `None` means "not told".
+    pub writable_by_roles: Option<Roles>,
+}
+
+/// Hides the names.
+impl fmt::Debug for AddedField {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "AddedField({} filled)", self.filled)
+    }
+}
+
+/// The roles of the database that can do something. Only a token with the role `admin` gets their names.
+#[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Roles {
+    /// These roles can do it. An empty list means that no role can.
+    Names(Vec<String>),
+    /// At least one role can do it. The server does not tell this token which one.
+    Yes,
+    /// No role can do it.
+    No,
+}
+
+impl Roles {
+    /// Tells if at least one role can do it.
+    pub fn is_any(&self) -> bool {
+        match self {
+            Roles::Names(names) => !names.is_empty(),
+            Roles::Yes => true,
+            Roles::No => false,
+        }
+    }
+}
+
+/// Hides the names.
+impl fmt::Debug for Roles {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Roles::Names(names) => write!(f, "Names({})", names.len()),
+            Roles::Yes => f.write_str("Yes"),
+            Roles::No => f.write_str("No"),
+        }
+    }
+}
+
+/// A new link to a collection that had one link from this collection before. A query with `has(orders)` worked
+/// until now. From now on it is an error, because it must name one of the links.
+#[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SecondLink {
+    /// The collection with both links.
+    pub collection: String,
+    /// The new link.
+    pub field: String,
+    /// The collection that both links go to.
+    pub target: String,
+    /// The condition that finds the same as the short one did, such as `has(orders.product)`. The server calls it
+    /// `use`.
+    pub use_instead: String,
+}
+
+/// Hides the names.
+impl fmt::Debug for SecondLink {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SecondLink")
+    }
+}
+
+/// What a server says about itself.
+#[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ServerInfo {
+    /// The version of the server, for people. Do not decide by it what the server can do.
+    pub version: String,
+    /// The operations that change the fields of a collection, such as `add_fields`. It is empty for a server
+    /// without them. It can have names that this version does not know.
+    pub schema_changes: Vec<String>,
+    /// How long the server keeps the key of a write. It is `None` when it has no keys. See
+    /// [`Options::write_keys`](crate::Options::write_keys).
+    pub key_life: Option<Duration>,
+    /// Finds the call in the log of the server.
+    pub request_id: Option<String>,
+}
+
+/// Hides the texts of the server.
+impl fmt::Debug for ServerInfo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "ServerInfo({} schema changes)", self.schema_changes.len())
     }
 }
 
@@ -142,16 +286,24 @@ pub struct DryRunResult {
     pub records: Vec<RecordChange>,
     /// The number of records that are not in `records`.
     pub more: i64,
+    /// The fields that [`Change::add_fields`](crate::Change::add_fields) would add, and which roles of the
+    /// database could use them.
+    pub added_fields: Vec<AddedField>,
+    /// The new links that would break queries, see [`SecondLink`].
+    pub second_links: Vec<SecondLink>,
     /// The triggers that ran, as JSON.
     pub triggers: Option<Json>,
+    /// The members of the answer that this version does not read, as [`WriteResult::other`].
+    pub other: BTreeMap<String, Json>,
     /// Finds the call in the log of the server.
     pub request_id: Option<String>,
 }
 
-/// Hides the values.
+/// Hides the values, as [`WriteResult`] does.
 impl fmt::Debug for DryRunResult {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "DryRunResult({} records, {} more)", self.records.len(), self.more)
+        write!(f, "DryRunResult({} records, {} more", self.records.len(), self.more)?;
+        end_with_names(f, &self.other)
     }
 }
 
@@ -358,7 +510,8 @@ pub(crate) fn read_fields(body: &Body, id: i64, fields: &[&str]) -> Option<Optio
     }))
 }
 
-/// Tells if the server compares values of this type with those of [`Change::expected`](crate::Change::expected).
+/// Tells if `edit` can send a value of this type back as an expected one. It has a file with its name and its size,
+/// but the server compares only the hash.
 pub(crate) fn can_be_expected(name: &str) -> bool {
     !matches!(Type::of(name), Type::File | Type::Json | Type::Other)
 }
@@ -390,6 +543,8 @@ pub(crate) fn read_write(
         Some(raw) => raw.text.parse().ok()?,
         None => true,
     };
+    let added_fields = records.told(answer.get("added_fields"), RecordReader::added_field)?;
+    let second_links = records.told(answer.get("second_links"), RecordReader::second_link)?;
     // Only the stored answer to an earlier request can have "0", which means "no id".
     let new_id = |raw: Raw<'_>| {
         let is_none = body.is_replayed && raw.read_text()? == "0";
@@ -400,15 +555,52 @@ pub(crate) fn read_write(
         change: answer.optional("change", Object::count)?,
         defaults,
         are_defaults_cut: !is_complete,
+        // The stored answer leaves these out, so there they are not known.
+        added_fields: added_fields.or_else(|| (!body.is_replayed).then(Vec::new)),
+        second_links: second_links.or_else(|| (!body.is_replayed).then(Vec::new)),
         triggers: answer.get("triggers").map(Json::from_answer),
         replayed: body.is_replayed,
+        other: read_other(body, WRITE_MEMBERS)?,
         request_id,
     })
 }
 
+/// Returns the members of an answer that are not in `known`. The caller has read the answer already, so the names
+/// are checked.
+fn read_other(body: &Body, known: &[&str]) -> Option<BTreeMap<String, Json>> {
+    let text = std::str::from_utf8(&body.bytes).ok()?;
+    let mut other = BTreeMap::new();
+    let is_read = Raw::new(text, &body.clock).members(|name, raw| {
+        if known.contains(&&*name) {
+            return true;
+        }
+        if other.len() == MAX_ENTRIES {
+            raw.exceed("members", MAX_ENTRIES);
+            return false;
+        }
+        other.insert(name.into_owned(), Json::from_answer(raw)).is_none()
+    });
+    is_read.then_some(other)
+}
+
+/// Reads what the server says about itself. A server without a member of it is an older one.
+pub(crate) fn read_info(body: &Body, request_id: Option<String>) -> Option<ServerInfo> {
+    let answer = json::read_answer(body, &[])?;
+    let text = |raw: Raw<'_>| raw.read_text().map(Cow::into_owned);
+    let schema_changes = match answer.get("schema_changes") {
+        Some(raw) => json::limited_list(Some(raw), MAX_ENTRIES, "entries", text)?,
+        None => Vec::new(),
+    };
+    let (version, key_life) = (answer.text("version")?, key_life(&answer)?);
+    Some(ServerInfo { version, schema_changes, key_life, request_id })
+}
+
 /// Reads how long the server keeps the key of a write. The inner value is `None` when it has no keys.
 pub(crate) fn read_key_life(body: &Body) -> Option<Option<Duration>> {
-    let answer = json::read_answer(body, &[])?;
+    key_life(&json::read_answer(body, &[])?)
+}
+
+fn key_life(answer: &Object<'_>) -> Option<Option<Duration>> {
     let seconds = match answer.get("idempotency") {
         Some(raw) => json::read_object(raw, &[])?.optional("seconds", Object::count)?,
         None => None,
@@ -434,7 +626,14 @@ pub(crate) fn read_dry_run(body: &Body, request_id: Option<String>) -> Option<Dr
             records.change(raw)
         })?,
         more: answer.count("more")?,
+        added_fields: records
+            .told(answer.get("added_fields"), RecordReader::added_field)?
+            .unwrap_or_default(),
+        second_links: records
+            .told(answer.get("second_links"), RecordReader::second_link)?
+            .unwrap_or_default(),
         triggers: answer.get("triggers").map(Json::from_answer),
+        other: read_other(body, DRY_RUN_MEMBERS)?,
         request_id,
     })
 }
@@ -553,8 +752,15 @@ fn read_file(raw: Raw<'_>) -> Option<FileInfo> {
         name: file.text("name")?,
         media_type: file.text("type")?,
         size: file.count("size")?,
+        // An older server does not have it. Another text than a hash is an error, and not "no hash".
+        sha256: file.optional("sha256", |file, name| file.text(name)?.parse().ok())?,
     };
     (!info.name.is_empty()).then_some(info)
+}
+
+/// Returns the text of a member, which must be there and not empty.
+fn name_in(read: &Object<'_>, member: &str) -> Option<String> {
+    read.text(member).filter(|name| !name.is_empty())
 }
 
 /// Reads the records of one answer with the types that the answer has.
@@ -590,6 +796,54 @@ impl RecordReader {
         true
     }
 
+    /// Reads a list that the server can leave out. The inner value is `None` when it did.
+    fn told<T>(
+        &mut self,
+        raw: Option<Raw<'_>>,
+        read: fn(&mut Self, Raw<'_>) -> Option<T>,
+    ) -> Option<Option<Vec<T>>> {
+        let Some(raw) = raw else { return Some(None) };
+        let one = |raw: Raw<'_>| if self.take(raw) { read(self, raw) } else { None };
+        json::list(Some(raw), usize::MAX, one).map(Some)
+    }
+
+    fn added_field(&mut self, raw: Raw<'_>) -> Option<AddedField> {
+        let read = json::read_object(raw, &[])?;
+        let mut roles = |name| match read.get(name) {
+            Some(raw) => self.roles(raw).map(Some),
+            None => Some(None),
+        };
+        Some(AddedField {
+            collection: name_in(&read, "collection")?,
+            field: name_in(&read, "field")?,
+            filled: read.count("filled")?,
+            visible_to_roles: roles("visible_to_roles")?,
+            writable_by_roles: roles("writable_by_roles")?,
+        })
+    }
+
+    fn roles(&mut self, raw: Raw<'_>) -> Option<Roles> {
+        match raw.text {
+            "true" => return Some(Roles::Yes),
+            "false" => return Some(Roles::No),
+            _ => {}
+        }
+        let name = |raw: Raw<'_>| {
+            if self.take(raw) { raw.read_text().map(Cow::into_owned) } else { None }
+        };
+        json::list(Some(raw), usize::MAX, name).map(Roles::Names)
+    }
+
+    fn second_link(&mut self, raw: Raw<'_>) -> Option<SecondLink> {
+        let read = json::read_object(raw, &[])?;
+        Some(SecondLink {
+            collection: name_in(&read, "collection")?,
+            field: name_in(&read, "field")?,
+            target: name_in(&read, "target")?,
+            use_instead: name_in(&read, "use")?,
+        })
+    }
+
     fn record(&mut self, collection: &str, raw: Raw<'_>) -> Option<Record> {
         // The names are data of the user, so another form of a name is another field.
         let mut record = BTreeMap::new();
@@ -620,7 +874,7 @@ impl RecordReader {
 
     fn change(&mut self, raw: Raw<'_>) -> Option<RecordChange> {
         let read = json::read_object(raw, STATES)?;
-        let collection = read.text("collection").filter(|name| !name.is_empty())?;
+        let collection = name_in(&read, "collection")?;
         let id = match read.get("id") {
             Some(raw) => Some(read_id(raw)?),
             None => None,
@@ -632,7 +886,7 @@ impl RecordReader {
 
     fn defaults(&mut self, raw: Raw<'_>) -> Option<Defaults> {
         let read = json::read_object(raw, &["record"])?;
-        let collection = read.text("collection").filter(|name| !name.is_empty())?;
+        let collection = name_in(&read, "collection")?;
         let record = self.record(&collection, read.get("record")?)?;
         Some(Defaults { id: read_id(read.get("id")?)?, collection, record })
     }
