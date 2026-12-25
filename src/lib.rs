@@ -59,7 +59,7 @@ mod write;
 
 pub use answer::{
     AddedField, Backup, Defaults, DryRunResult, History, HistoryEntry, HistoryRequest, QueryResult,
-    RecordChange, Roles, SecondLink, ServerInfo, State, Stats, WriteResult,
+    RecordChange, Renamed, Roles, SecondLink, ServerInfo, State, Stats, WriteResult,
 };
 pub use client::Client;
 pub use error::{Error, Kind};

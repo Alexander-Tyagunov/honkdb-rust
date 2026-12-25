@@ -217,18 +217,31 @@ impl fmt::Debug for Param {
 }
 
 const ADD_FIELDS: &str = "add_fields";
+const RENAME_FIELD: &str = "rename_field";
+const RENAME_COLLECTION: &str = "rename_collection";
+const REUSE_NAMES: &str = "reuse_names";
+/// Operations of the client itself. It checks `reuse_names` in them, also when [`Change::operation`] made them.
+const OWN_NAMES: &[&str] = &[ADD_FIELDS, RENAME_FIELD, RENAME_COLLECTION];
+/// Other operations that can have `reuse_names`.
+const OTHER_NAMES: &[&str] = &["create_collection", "set_computed"];
+const NO_NAMES: &str = "`reuse_names` must be a list with at least one name, nothing was sent";
 
 /// What the reader of an answer must know about the changes of its request.
 #[derive(Clone, Copy)]
 pub(crate) struct Sent {
     pub changes: usize,
     pub adds_fields: bool,
+    pub renames: bool,
 }
 
 impl Sent {
     pub fn new(changes: &[Change]) -> Self {
-        let adds_fields = changes.iter().any(|change| change.op == ADD_FIELDS);
-        Sent { changes: changes.len(), adds_fields }
+        let has = |ops: &[&str]| changes.iter().any(|change| ops.contains(&change.op.as_str()));
+        Sent {
+            changes: changes.len(),
+            adds_fields: has(&[ADD_FIELDS]),
+            renames: has(&[RENAME_FIELD, RENAME_COLLECTION]),
+        }
     }
 }
 
@@ -337,6 +350,62 @@ impl Change {
         self
     }
 
+    /// Gives a stored or a computed field another name. No record changes, and the server writes the new name into the
+    /// links, unique groups and saved rules of the database.
+    ///
+    /// **Everything outside the database keeps the old name**: programs, queries, imports and charts. They fail with the
+    /// code `unknown_name` afterwards. After the first rename, older versions of LobsterDB cannot open the file. So do a
+    /// dry run first, and show a person [`DryRunResult::outside`](crate::DryRunResult::outside) and
+    /// [`DryRunResult::older_versions`](crate::DryRunResult::older_versions).
+    ///
+    /// No undo takes a rename back: send a second one with the old name. A name that another field had before is refused
+    /// with the code `name_retired`. Then take another name.
+    ///
+    /// The engine calls this operation a draft. A server that has it says `rename_field` in
+    /// [`ServerInfo::schema_changes`](crate::ServerInfo::schema_changes).
+    ///
+    /// ```no_run
+    /// # use lobsterdb::{Change, Client, WriteOptions};
+    /// # fn rename(db: &Client) -> Result<(), lobsterdb::Error> {
+    /// let rename = [Change::rename_field("customers", "phone", "mobile")];
+    /// let plan = db.dry_run(&rename, &WriteOptions::new())?;
+    /// for text in plan.outside.iter().chain(&plan.older_versions) {
+    ///     println!("{text}");
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn rename_field(collection: &str, field: &str, to: &str) -> Self {
+        let args = [("collection", collection.into()), ("field", field.into()), ("to", to.into())];
+        Self::operation(RENAME_FIELD, args)
+    }
+
+    /// Gives a collection another name. The rest is as for [`Change::rename_field`]. A later change of the same write
+    /// must use the new name.
+    pub fn rename_collection(collection: &str, to: &str) -> Self {
+        let args = [("collection", collection.into()), ("to", to.into())];
+        Self::operation(RENAME_COLLECTION, args)
+    }
+
+    /// Permits names that another field or collection had before a rename or a removal. Only a token with the role
+    /// `admin` can send it, and the client refuses an empty list.
+    ///
+    /// **A program that still uses the old name then reads and writes other data, without an error.** So the owner of
+    /// the database decides this, and not a program. The client never sets this option itself. Another name is better.
+    ///
+    /// The operations `add_fields`, `rename_field`, `rename_collection`, `create_collection` and `set_computed` can
+    /// have it.
+    pub fn reuse_names<T: Into<String>>(mut self, names: impl IntoIterator<Item = T>) -> Self {
+        let names: Vec<Value> = names.into_iter().map(|name| Value::from(name.into())).collect();
+        if ![OWN_NAMES, OTHER_NAMES].concat().contains(&self.op.as_str()) {
+            self.wrong = Some("this operation cannot have reuse_names");
+        } else if names.is_empty() {
+            self.wrong = Some(NO_NAMES);
+        }
+        self.args.insert(REUSE_NAMES, Value::List(names));
+        self
+    }
+
     /// Takes back an earlier change.
     pub fn undo(change: i64) -> Self {
         Self::operation("undo", [("change", change.into())])
@@ -370,6 +439,9 @@ impl Change {
                     "`fill` must be an object with at least one field, nothing was sent",
                 ));
             }
+            if name == REUSE_NAMES && OWN_NAMES.contains(&self.op.as_str()) && !has_items(value) {
+                return Err(Error::refuse(NO_NAMES));
+            }
             let number = match (name.as_str(), value) {
                 ("id" | "change", _) => Some(value),
                 ("record" | "expected", Value::Record(fields)) => fields.get("id"),
@@ -399,6 +471,23 @@ fn has_fields(value: &Value) -> bool {
                 true
             });
             has_member
+        }
+        _ => false,
+    }
+}
+
+/// Tells if a value is a list with at least one item.
+fn has_items(value: &Value) -> bool {
+    match value {
+        Value::List(list) => !list.is_empty(),
+        Value::Json(json) => {
+            let clock = Clock::unlimited();
+            let mut has_item = false;
+            Raw::new(json.as_str(), &clock).items(|_| {
+                has_item = true;
+                true
+            });
+            has_item
         }
         _ => false,
     }

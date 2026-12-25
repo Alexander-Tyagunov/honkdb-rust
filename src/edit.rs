@@ -58,6 +58,8 @@ impl Client {
     /// - [`Kind::RecordChanged`]: somebody else changed the record in each of the 5 runs. Nothing was saved.
     /// - The code `record_not_found`: there is no such record, or the token cannot see it.
     /// - [`Kind::UnknownOutcome`]: the answer to the write was lost. The function does not run again.
+    /// - [`Kind::SavedAnswerUnavailable`]: the change is saved, but its answer cannot be shown. The function does not
+    ///   run again.
     ///
     /// Fields with the type `file` or `json` do not work here: the call ends before the function runs. For a file, use
     /// [`Client::upload_file_expecting`], or an update with [`Change::expected`].

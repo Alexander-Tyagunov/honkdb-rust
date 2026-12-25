@@ -16,13 +16,13 @@ The last complete run of the tests was with this version of LobsterDB:
 
 | | |
 | --- | --- |
-| Commit | `ad7b36512401087702bb00119ed2aff17188cfb12e7b5ca0b0ffd332a47d80aa` |
+| Commit | `f64fd026909e30c5711dd6b1e92c1af4191413b7594e523552e15187ab6cf766` |
 | Version | 0.2.0 |
-| SHA-256 of the program for the tests | `d835f2776f590c04735f4d4d9811fc9432c5e13efbb7073a8ea7ed66f8dfbcc1` |
-| Shared cases of the API | 1.6, from the commit below, which has the same files |
+| SHA-256 of the program for the tests | `81de2bc555ad89156deb436bd6bc1284ea35c4878ebc20132353e3c29dfcaf5b`, built for Linux |
+| Shared cases of the API | 1.7, from the same commit |
 
-`conformance/` has an unchanged copy of the shared cases 1.6 and of `openapi.yaml`, from the commit
-`aaf901aabf015ad8914a84c245e9c054a3597d2352df72631345b62edba7997c`. `tests/conformance.rs` runs 167 of the 376 cases. It
+`conformance/` has an unchanged copy of the shared cases 1.7 and of `openapi.yaml`, from the commit
+`f64fd026909e30c5711dd6b1e92c1af4191413b7594e523552e15187ab6cf766`. `tests/conformance.rs` runs 210 of the 422 cases. It
 lists each of the others with the reason, in most cases because the client has no call for the route or writes the
 header itself.
 
@@ -42,10 +42,29 @@ The client refuses an empty `fill` and a `fill` that is null. A server accepts a
 
 `edit` does not work with a field of the type `file`, also when the server gives a hash.
 
+### Other names
+
+The engine marks renames as a draft too. An older server does not have them:
+
+| Part of the client | With an older server |
+| --- | --- |
+| `Change::rename_field` and `Change::rename_collection` | the server refuses the write. `schema_changes` of `Client::info` does not have them |
+| `Change::reuse_names` | the server refuses the write |
+| `renamed` | empty. `None` after a rename, when the answer does not have it |
+| `WriteResult::schema_kept` | `Some(false)`, also when the structure stays |
+| `note`, `outside`, `older_versions`, `reuse_risk` and `roles_changed` | `None` |
+
+The client refuses `reuse_names` without a name, and null in its place, in `add_fields` and in both renames. In
+`create_collection` and `set_computed`, the server decides about it when it does not come from `Change::reuse_names`.
+
 ### Codes that the client does not know
 
 The client says that a write saved nothing only for the codes in the list of `openapi.yaml`. After each other code, the
 outcome is unknown, and the client does not send the write again. A test compares the client with this list.
+
+One code of the list means that the write is saved: `saved_answer_unavailable`. The client reports it as
+`Kind::SavedAnswerUnavailable` only when it comes with the status 409, for a write that had a key. Otherwise the outcome
+is unknown. An older server gives `not_allowed` in its place after a lost answer, and then the outcome is unknown too.
 
 ### Writes that are sent again
 
@@ -55,7 +74,7 @@ first write and again after 10 minutes. Another server gets each write without a
 The API at the commit above permits a second try of a write with a key, also when the answer has no right
 `Lobster-Request-Check`: on a new connection, with the same key and the same bytes, with a new check value, and before
 the time of the key ends. The client does it in this way, and only in the first half of that time. It reports an unknown
-outcome when no try gets a good answer. A write without a key gets no second try.
+outcome when no try gets a good answer or the answer that the write is saved. A write without a key gets no second try.
 
 LobsterDB 0.1.0 cannot open a database after the first write with a key.
 
@@ -118,21 +137,22 @@ these two crates.
 
 ## Tested
 
-On 2026-12-25, `scripts/check.sh` passed on macOS 27.3 with an ARM processor, with Rust 1.100.1 and the version of
-LobsterDB in the first table. This included the tests with a real server, the shared cases that this client can run, and
-the examples.
+On 2026-12-25, all tests passed on Linux with an x86-64 processor, with Rust 1.97.0 and the version of LobsterDB in the
+first table. This included the tests with a real server, the shared cases that this client can run, and the examples.
+The version before [other names](#other-names) also passed `scripts/check.sh` on macOS 27.3 with an ARM processor and
+Rust 1.100.1.
 
 Not tested:
 
 - [New fields and hashes of files](#new-fields-and-hashes-of-files) with an older server. The tests use an imitation
 - A released LobsterDB 0.2.0
 - Rust 1.85
-- Linux and Windows
+- Windows, and [other names](#other-names) on macOS
 
 ## Differences from the Go client
 
-This part does not cover `edit`, `Change::expected`, `Options::write_keys`, new fields, hashes of files and
-`Client::info` yet. The other calls and the rules are the same. These parts differ:
+This part does not cover `edit`, `Change::expected`, `Options::write_keys`, new fields, hashes of files, other names
+and `Client::info` yet. The other calls and the rules are the same. These parts differ:
 
 | | Go | Rust |
 | --- | --- | --- |

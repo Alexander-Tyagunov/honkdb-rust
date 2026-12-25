@@ -26,7 +26,7 @@ pub(crate) const MAX_ATTEMPTS: u32 = 3;
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(10);
 const FIRST_DELAY: Duration = Duration::from_millis(200);
 /// With these codes, the contract says that a write saved nothing. A server can have newer codes, and one of them
-/// could mean that the write is saved and only its result is missing.
+/// could mean that the write is saved and only its result is missing, as [`ANSWER_UNAVAILABLE`] does.
 const NOTHING_SAVED: &[&str] = &[
     "backup_running",
     "broken_link",
@@ -42,10 +42,12 @@ const NOTHING_SAVED: &[&str] = &[
     "invalid_value",
     "key_reused",
     "method_not_allowed",
+    "name_retired",
     "no_backup_dir",
     "not_allowed",
     "not_found",
     "not_unique",
+    "owner_only",
     "query_timeout",
     "query_too_large",
     "rate_limited",
@@ -56,11 +58,15 @@ const NOTHING_SAVED: &[&str] = &[
     "required",
     "result_too_large",
     "roles_can_use",
+    "same_name",
+    "too_many_renames",
     "unauthorized",
     "unknown_name",
     "write_too_large",
     "wrong_host",
 ];
+/// An earlier try with the same key saved the write.
+const ANSWER_UNAVAILABLE: &str = "saved_answer_unavailable";
 
 pub(crate) const JSON: &str = "application/json";
 
@@ -484,6 +490,11 @@ fn refused(call: &Call<'_>, answer: Answer<'_>) -> Failure {
     if status == 409 && error.code() == Some("roles_can_use") {
         error = error.roles_can_use();
     }
+    // Without a key, no earlier try can be the one that the server means. Then it is a code without a clear meaning.
+    if status == 409 && error.code() == Some(ANSWER_UNAVAILABLE) && call.key.is_some() {
+        answer.lease.give_back();
+        return Failure::new(error.saved_answer_unavailable(), Again::Never);
+    }
     // Only an answer with a code that the client knows tells that a write saved nothing.
     let has_code = error.code().is_some();
     let saved_nothing = matches!(status, 400..=499 | 503 | 507)
@@ -531,7 +542,8 @@ mod tests {
         }
     }
 
-    /// `conformance/SOURCE` tells the commit of this list. The contract says that only a 500 can have saved a write.
+    /// `conformance/SOURCE` tells the commit of this list. The contract says that only a 500 can have saved a write,
+    /// and that one other code always means that it is saved.
     #[test]
     fn the_client_knows_each_code_of_the_contract_and_no_other_one() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/conformance/openapi.yaml");
@@ -547,6 +559,9 @@ mod tests {
                 wanted.extend(codes);
             }
         }
+        let count = wanted.len();
+        wanted.retain(|code| *code != ANSWER_UNAVAILABLE);
+        assert_eq!(wanted.len(), count - 1);
         wanted.sort_unstable();
         assert_eq!(NOTHING_SAVED, wanted);
     }

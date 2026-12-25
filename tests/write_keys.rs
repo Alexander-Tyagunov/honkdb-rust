@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use common::{CHECK, EMPTY_QUERY, Reply, Request, SAVED, Server, TOKEN};
 use lobsterdb::{
-    Change, Client, Error, FilePlace, Kind, NewFile, Options, Record, Value, WriteOptions,
+    Change, Client, Error, FilePlace, Kind, NewFile, Options, Query, Record, Value, WriteOptions,
     WriteResult,
 };
 
@@ -233,6 +233,10 @@ fn a_complete_answer_is_never_asked_for_again() {
         (409, "key_reused", Kind::Request),
         (409, "record_changed", Kind::RecordChanged),
         (409, "roles_can_use", Kind::RolesCanUse),
+        (400, "same_name", Kind::Request),
+        (403, "owner_only", Kind::Auth),
+        (409, "name_retired", Kind::Request),
+        (422, "too_many_renames", Kind::Request),
         (400, "invalid_request", Kind::Request),
         (403, "not_allowed", Kind::Auth),
         (429, "rate_limited", Kind::Busy),
@@ -276,7 +280,11 @@ fn a_complete_answer_is_never_asked_for_again() {
 
 #[test]
 fn after_a_lost_answer_only_a_good_one_helps() {
-    let answers: [(&str, Answer); 13] = [
+    let answers: [(&str, Answer); 17] = [
+        ("the same name", |request| Reply::error(request, 400, "same_name")),
+        ("only the owner", |request| Reply::error(request, 403, "owner_only")),
+        ("an old name", |request| Reply::error(request, 409, "name_retired")),
+        ("many renames", |request| Reply::error(request, 422, "too_many_renames")),
         ("changed", |request| Reply::error(request, 409, "record_changed")),
         ("a used key", |request| Reply::error(request, 409, "key_reused")),
         ("roles", |request| Reply::error(request, 409, "roles_can_use")),
@@ -303,6 +311,98 @@ fn after_a_lost_answer_only_a_good_one_helps() {
         assert_eq!((error.op(), error.code()), (Some("write"), None), "{way}");
         assert_eq!(counts(&server), (2, 2), "{way}: no third try after a complete answer");
     }
+}
+
+/// The answer for a write that an earlier try saved.
+fn unavailable(request: &Request) -> Reply {
+    unavailable_with(request, 409)
+}
+
+fn unavailable_with(request: &Request, status: u16) -> Reply {
+    let body = r#"{"error":{"code":"saved_answer_unavailable","message":"private text","hint":"private"}}"#;
+    Reply::new(request, status, "application/json", body)
+}
+
+/// Fails when an error does not say clearly that the write is saved.
+fn assert_saved(server: &Server, error: &Error, way: &str) {
+    assert_eq!(error.kind(), Kind::SavedAnswerUnavailable, "{way}: {error}");
+    let seen = (error.status(), error.code());
+    assert_eq!(seen, (Some(409), Some("saved_answer_unavailable")), "{way}");
+    assert_eq!((error.server_message(), error.server_hint()), (None, None), "{way}");
+    let shown = error.to_string();
+    assert!(shown.contains("the write is saved") && shown.contains("Do not send it"), "{shown}");
+    assert!(!shown.contains("nothing was"), "{shown}");
+    assert_hides(server, error);
+}
+
+#[test]
+fn a_saved_write_without_its_answer_is_not_an_unknown_outcome() {
+    for (way, lose) in LOST {
+        for lost in 1..=2 {
+            let server = start(
+                move |request, write| {
+                    if write <= lost { lose(request) } else { unavailable(request) }
+                },
+            );
+            let error = write(&client(&server)).unwrap_err();
+            assert_saved(&server, &error, way);
+            assert_eq!(error.op(), Some("write"));
+            // Nothing comes after it, and never another key.
+            assert_eq!(counts(&server), (lost + 1, lost + 1), "{way}");
+            let writes = requests(&server, "/v1/write");
+            assert!(writes.iter().all(|one| one.header(KEY) == writes[0].header(KEY)), "{way}");
+        }
+    }
+    // A server can say it at once.
+    let server = start(|request, _| unavailable(request));
+    assert_saved(&server, &write(&client(&server)).unwrap_err(), "at once");
+    assert_eq!(counts(&server), (1, 1));
+}
+
+#[test]
+fn edit_does_not_run_again_when_its_change_is_saved() {
+    let server = start(|request, write| match write {
+        1 => Reply::nothing(request),
+        _ => unavailable(request),
+    });
+    let (result, runs) = edit(&client(&server));
+    let error = result.unwrap_err();
+    assert_saved(&server, &error, "edit");
+    assert_eq!((error.op(), runs), (Some("edit"), 1));
+    assert_eq!((requests(&server, "/v1/query").len(), counts(&server)), (1, (2, 2)));
+}
+
+#[test]
+fn only_a_409_to_a_write_with_a_key_says_that_it_is_saved() {
+    // Another status, no check or no key: the client does not know what this means.
+    for status in [400, 403, 404, 422, 500, 503, 507] {
+        let server =
+            start(move |request, _| unavailable_with(request, status).with("Retry-After", "0"));
+        let error = write(&client(&server)).unwrap_err();
+        assert_eq!((error.kind(), error.status()), (Kind::UnknownOutcome, Some(status)), "{error}");
+        assert_eq!(counts(&server), (1, 1), "{status}");
+        assert_hides(&server, &error);
+
+        let server = start(move |request, write| match write {
+            1 => Reply::nothing(request),
+            _ => unavailable_with(request, status),
+        });
+        assert_unknown(&server, &write(&client(&server)).unwrap_err(), "another status later");
+        assert_eq!(counts(&server), (2, 2), "{status}");
+    }
+    let server = start(|request, _| unavailable(request).without(CHECK));
+    assert_unknown(&server, &write(&client(&server)).unwrap_err(), "no check");
+    let server = start(|request, _| unavailable(request));
+    assert_eq!(write(&server.client()).unwrap_err().kind(), Kind::UnknownOutcome);
+    let place = FilePlace::new("things", 1, "scan");
+    let error = client(&server).upload_file(&place, &NewFile::new("a.txt", "a")).unwrap_err();
+    assert_eq!(error.kind(), Kind::UnknownOutcome);
+
+    // A read saves nothing.
+    let server = Server::start(unavailable);
+    let error = client(&server).query(&Query::new("things")).unwrap_err();
+    assert_eq!((error.kind(), error.status()), (Kind::Request, Some(409)));
+    assert_eq!(server.requests().len(), 1);
 }
 
 #[test]

@@ -10,7 +10,9 @@ use std::thread;
 
 use common::real::{RealServer, forward};
 use common::{Random, Reply, Request, Server};
-use lobsterdb::{Change, Client, Error, Kind, Options, Query, Record, WriteOptions, WriteResult};
+use lobsterdb::{
+    Change, Client, Error, Kind, Options, Query, Record, Value, WriteOptions, WriteResult,
+};
 
 /// Starts a server with an empty collection. It gives a token too.
 fn start() -> (RealServer, String) {
@@ -24,6 +26,23 @@ fn start() -> (RealServer, String) {
     let db = Client::new(&server.url(), &token).unwrap();
     db.write(&[create], &WriteOptions::new()).unwrap();
     (server, token)
+}
+
+/// A proxy that forwards the first write, sends `changes` itself, and then loses the answer to the first write.
+fn changing(server: &RealServer, token: &str, changes: Vec<Change>) -> Server {
+    let db = Client::new(&server.url(), token).unwrap();
+    proxy(address(server), move |request, address| {
+        assert_saved(&forward(request, address));
+        db.write(&changes, &WriteOptions::new()).unwrap();
+        Reply::nothing(request)
+    })
+}
+
+/// Sets the only role of the database, or none.
+fn set_role(rule: Option<&str>) -> Change {
+    let role = |rule: &str| Record::from([("name", "own".into()), ("rule", rule.into())]);
+    let roles: Vec<Record> = rule.map(role).into_iter().collect();
+    Change::operation("set_roles", [("roles", roles.into())])
 }
 
 fn address(server: &RealServer) -> String {
@@ -186,4 +205,76 @@ fn two_programs_with_one_token_do_not_mix_their_writes() {
         }
     }
     assert!(replayed.into_inner() > 0, "no answer was lost after a change was saved");
+}
+
+#[test]
+#[ignore = "needs LOBSTER_BIN"]
+fn a_repeated_write_from_before_a_rename_gets_its_answer() {
+    let field = || Change::rename_field("things", "n", "number");
+    let collection = || Change::rename_collection("things", "items");
+    for (changes, query) in [
+        (vec![field()], "things | select number"),
+        (vec![collection()], "items | select n"),
+        (vec![field(), collection()], "items | select number"),
+    ] {
+        let (server, token) = start();
+        let proxy = changing(&server, &token, changes);
+        let saved = insert(&client(&proxy, &token), 1).unwrap();
+        assert!(saved.replayed && saved.inserted_ids == [Some(1)], "{query}");
+        let result = Client::new(&server.url(), &token).unwrap().query(&Query::new(query));
+        assert_eq!(result.unwrap().rows, [[Value::Int(1)]], "{query}");
+    }
+}
+
+#[test]
+#[ignore = "needs LOBSTER_BIN"]
+fn a_repeated_rename_does_not_tell_what_it_did() {
+    let (server, token) = start();
+    let proxy = changing(&server, &token, Vec::new());
+    let rename = Change::rename_field("things", "n", "number");
+    let saved = client(&proxy, &token).write(&[rename], &WriteOptions::new()).unwrap();
+    assert!(saved.replayed);
+    assert_eq!((saved.renamed, saved.schema_kept), (None, None));
+    let db = Client::new(&server.url(), &token).unwrap();
+    db.query(&Query::new("things | select number")).unwrap();
+}
+
+#[test]
+#[ignore = "needs LOBSTER_BIN"]
+fn a_saved_write_of_a_client_without_its_right_is_reported_as_saved() {
+    // Without the whole role, the server does not answer the question about keys either. So the client does not send the
+    // write again, and does not know that it is saved.
+    let ways =
+        [(Some("read things"), Kind::SavedAnswerUnavailable, 2), (None, Kind::UnknownOutcome, 1)];
+    for (rule, kind, tries) in ways {
+        for is_edit in [false, true] {
+            let (server, admin) = start();
+            let direct = Client::new(&server.url(), &admin).unwrap();
+            let setup = [
+                set_role(Some("write things")),
+                Change::insert("things", Record::from([("n", 1.into())])),
+            ];
+            direct.write(&setup, &WriteOptions::new()).unwrap();
+            let token = server.named_token("anna", "own");
+            let proxy = changing(&server, &admin, vec![set_role(rule)]);
+            let db = client(&proxy, &token);
+            let mut runs = 0;
+            let error = if is_edit {
+                db.edit("things", 1, &["n"], &WriteOptions::new(), |_| {
+                    runs += 1;
+                    Record::from([("n", 2.into())])
+                })
+                .unwrap_err()
+            } else {
+                insert(&db, 2).unwrap_err()
+            };
+            assert_eq!(error.kind(), kind, "{rule:?} {is_edit}: {error}");
+            assert_eq!(runs, usize::from(is_edit));
+            let writes = proxy.requests().iter().filter(|one| one.path == "/v1/write").count();
+            assert_eq!(writes, tries, "nothing comes after this answer");
+            // It is saved one time.
+            let found = numbers(&server.url(), &admin);
+            assert_eq!(found, if is_edit { vec![2] } else { vec![1, 2] }, "{rule:?}");
+        }
+    }
 }

@@ -21,14 +21,17 @@ use common::real::RealServer;
 use common::{Reply, Request, SAVED, Server, TOKEN};
 use lobsterdb::{
     AddedField, Change, Client, Decimal, Error, ExpectedFile, FileHash, FilePlace, HistoryRequest,
-    Kind, NewFile, Param, Query, QueryResult, Record, Roles, SecondLink, State, Value,
+    Kind, NewFile, Param, Query, QueryResult, Record, Renamed, Roles, SecondLink, State, Value,
     WriteOptions,
 };
 use serde_json::value::RawValue;
 use serde_json::{Value as Json, json};
 
 /// The version of the cases that this file knows.
-const VERSION: &str = "1.6";
+const VERSION: &str = "1.7";
+
+/// The header with the key of a write.
+const KEY: &str = "Idempotency-Key";
 
 const NO_CALL: &str = "the client has no call for this route or this method";
 const OWN_HEADERS: &str = "a caller cannot set or change this header";
@@ -53,16 +56,7 @@ const OTHER_CASE: &str = "it looks at the result of a case that the client canno
 
 /// Each case that does not run, with its file and the reason. Each other case runs.
 const SKIPPED: &[(&str, &str, &[&str])] = &[
-    ("add_fields", NO_KEY, &["add fields: a fill", "add fields: the same request again"]),
-    (
-        "add_fields",
-        OTHER_CASE,
-        &[
-            "add fields: read them",
-            "add fields: a field that is there",
-            "add fields: unique with a fill",
-        ],
-    ),
+    ("add_fields", NO_KEY, &["add fields: the same request again"]),
     ("add_fields", NO_CALL, &["add fields: not in a load"]),
     ("add_fields", OWN_FILL, &["add fields: null as the fill"]),
     ("connection", NOT_SHOWN, &["the address of the server"]),
@@ -232,6 +226,20 @@ const SKIPPED: &[(&str, &str, &[&str])] = &[
             "load: no part of a load that failed",
         ],
     ),
+    ("rename", NO_CALL, &["rename: not in a load"]),
+    // tests/write_keys.rs and tests/rename_server.rs test these with a key of the client.
+    (
+        "rename",
+        NO_KEY,
+        &[
+            "rename: the same request again",
+            "rename: the write from before, again",
+            "rename: another write with its key",
+            "rename: the write from before still has its answer",
+            "rename: the write from before without the right",
+            "rename: the write from before without the role",
+        ],
+    ),
     ("repeat", NO_CALL, &["a load with the key", "a load", "the same load again"]),
     (
         "repeat",
@@ -374,6 +382,15 @@ const SKIPPED: &[(&str, &str, &[&str])] = &[
             "store a file in an id with a zero in front",
         ],
     ),
+];
+
+/// Cases that run without their `Idempotency-Key`, because the client makes its own one. Each is the first write with its
+/// key, so the answer is the same without it, and later cases need what it saves.
+const WITHOUT_KEY: &[(&str, &str)] = &[
+    ("add_fields", "add fields: a fill"),
+    ("rename", "rename: a field, and a record with the new name"),
+    ("rename", "rename: a write before the next renames"),
+    ("rename", "rename: a new write without the role"),
 ];
 
 /// Cases that run, but whose answer must be the same as that of a case in [`SKIPPED`]. The rest is checked.
@@ -602,6 +619,20 @@ fn send(db: &Client, case: &Json) -> Result<Json, Error> {
                     result.added_fields.as_deref().unwrap(),
                     result.second_links.as_deref().unwrap(),
                 );
+                show_renamed(&mut shown, result.renamed.as_deref().unwrap());
+                for (member, text) in [
+                    ("outside", &result.outside),
+                    ("older_versions", &result.older_versions),
+                    ("reuse_risk", &result.reuse_risk),
+                ] {
+                    if let Some(text) = text {
+                        shown[member] = text.as_str().into();
+                    }
+                }
+                if let Some(roles) = &result.roles_changed {
+                    shown["roles_changed"] = json!(roles);
+                }
+                assert!(!result.schema_kept);
                 assert!(result.other.is_empty(), "{}: {result:?}", name(case));
                 return Ok(shown);
             }
@@ -623,6 +654,11 @@ fn send(db: &Client, case: &Json) -> Result<Json, Error> {
             }
             // Only a repeated answer does not tell them, and no case that runs has one.
             show_schema(&mut shown, &result.added_fields.unwrap(), &result.second_links.unwrap());
+            show_renamed(&mut shown, &result.renamed.unwrap());
+            assert_eq!((result.replayed, result.schema_kept), (false, Some(false)));
+            if let Some(note) = result.note {
+                shown["note"] = note.into();
+            }
             assert!(
                 result.other.is_empty(),
                 "{}: new members {:?}",
@@ -648,6 +684,12 @@ fn send(db: &Client, case: &Json) -> Result<Json, Error> {
                 });
                 if let Some(by) = &entry.by {
                     shown["by"] = by.as_str().into();
+                }
+                if entry.is_schema {
+                    shown["schema"] = true.into();
+                }
+                if let Some(renamed) = &entry.renamed {
+                    shown["renamed"] = json!(renamed);
                 }
                 shown
             });
@@ -719,6 +761,31 @@ fn show_schema(shown: &mut Json, added: &[AddedField], links: &[SecondLink]) {
         });
         shown["second_links"] = links.collect();
     }
+}
+
+/// Adds what a write or a dry run tells about renames. The server leaves out an empty list.
+fn show_renamed(shown: &mut Json, renamed: &[Renamed]) {
+    if renamed.is_empty() {
+        return;
+    }
+    let renamed = renamed.iter().map(|one| {
+        let mut shown = json!({
+            "collection": one.collection,
+            "field": one.field,
+            "to": one.to,
+            "rules_changed": one.rules_changed,
+            "links_changed": one.links_changed,
+        });
+        for (member, names) in
+            [("rules", &one.rules), ("roles_not_changed", &one.roles_not_changed)]
+        {
+            if let Some(names) = names {
+                shown[member] = json!(names);
+            }
+        }
+        shown
+    });
+    shown["renamed"] = renamed.collect();
 }
 
 fn shown_change(change: Option<i64>) -> Json {
@@ -874,6 +941,8 @@ fn problems(case: &Json, got: &Seen) -> Vec<String> {
             "content-type" => check(wanted == "application/octet-stream", "header content-type"),
             // This one is only for browsers.
             "content-security-policy" => {}
+            // Without a key, no answer is a repeated one. `send` checks it.
+            "lobster-replayed" => check(wanted.is_null(), "header lobster-replayed"),
             // The client waits for this time itself, when the call has enough of it.
             "retry-after" => check(got.status == 429, "header retry-after"),
             _ => panic!("{}: this file does not know the header {header}", name(case)),
@@ -998,8 +1067,8 @@ macro_rules! files {
 }
 
 files!(
-    add_fields connection expected export files hidden hidden_schema labels load rate repeat request_check requests
-    schema tokens values
+    add_fields connection expected export files hidden hidden_schema labels load rate rename repeat request_check
+    requests schema tokens values
 );
 
 /// The names of the files in the folder, in the order of the alphabet.
@@ -1094,6 +1163,8 @@ fn the_client_sends_each_case_as_it_is() {
             count += 1;
             assert_eq!(requests.len(), count, "{file}: {}", name(&case));
             check_request(&case, token, &requests[count - 1]);
+            let is_without_key = WITHOUT_KEY.contains(&(*file, name(&case)));
+            assert_eq!(is_without_key, header(&case, KEY).is_some(), "{file}: {}", name(&case));
         }
     }
     assert!(count > 0);
@@ -1126,6 +1197,7 @@ fn check_request(case: &Json, token: &str, request: &Request) {
     }
     for header in list(&case["headers"]) {
         let (header, value) = (header[0].as_str().unwrap(), header[1].as_str());
+        let value = value.filter(|_| header != KEY);
         assert_eq!(request.header(header), value, "{name}");
     }
     let expected = "Lobster-File-Expected";
@@ -1239,7 +1311,9 @@ fn only_a_code_of_the_contract_tells_that_nothing_was_saved() {
     assert!(codes.len() > 30, "{codes:?}");
     for (status, code) in codes {
         let is_unknown = write(status, code.clone()) == Kind::UnknownOutcome;
-        assert_eq!(is_unknown, status == 500, "{status} {code}");
+        // The second one tells that an earlier try with the same key saved the write. This write has no key.
+        let can_be_saved = status == 500 || code == "saved_answer_unavailable";
+        assert_eq!(is_unknown, can_be_saved, "{status} {code}");
         let later = format!("{code}_later");
         assert_eq!(write(status, later), Kind::UnknownOutcome, "{status} {code}");
     }
