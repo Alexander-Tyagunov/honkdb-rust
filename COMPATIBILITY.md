@@ -23,7 +23,19 @@ The tests ran with this version of LobsterDB:
 
 `conformance/` has an unchanged copy of these cases and of `openapi.yaml`. `tests/conformance.rs` runs 118 of the 315
 cases. It lists each of the others with the reason, in most cases because the client has no call for the route or
-sends no `Idempotency-Key`.
+makes its own `Idempotency-Key`.
+
+### Writes that are sent again
+
+`Options::write_keys` needs a server that gives a time in `idempotency` of `/v1/info`. The client reads this before the
+first write and again after 10 minutes. Another server gets each write without a key and only one time.
+
+The API at the commit above permits a second try of a write with a key, also when the answer has no right
+`Lobster-Request-Check`: on a new connection, with the same key and the same bytes, with a new check value, and before
+the time of the key ends. The client does it in this way, and only in the first half of that time. It reports an unknown
+outcome when no try gets a good answer. A write without a key gets no second try.
+
+LobsterDB 0.1.0 cannot open a database after the first write with a key.
 
 ### Numbers in a `json` value
 
@@ -42,8 +54,8 @@ exactly.
 
 - In `inserted_ids` of a write, `"0"` means "no id", and `WriteResult::inserted_ids` has `None` for it. The other ids
   keep their places. The server uses it only when it repeats the answer to a write with an `Idempotency-Key`. The
-  answer then has the header `Lobster-Replayed: yes`. Without this header, or with it twice, `"0"` is wrong here too.
-  This client sends no such key, so an answer with `"0"` normally gives an unknown outcome.
+  answer then has the header `Lobster-Replayed: yes`, and `WriteResult::replayed` is true. Without this header, or with
+  it twice, `"0"` is wrong here too.
 - In each other place of an answer, `"0"` is not an id, and the answer is wrong. This is also so for a link.
 - An id in an answer has no zero in front, so an answer with `"01"` is wrong.
 - `defaults` can leave out a new record.
@@ -96,8 +108,8 @@ Not tested:
 
 ## Differences from the Go client
 
-This part does not cover `edit` and `Change::expected` yet. The other calls and the rules are the same. These
-parts differ:
+This part does not cover `edit`, `Change::expected` and `Options::write_keys` yet. The other calls and the rules are the
+same. These parts differ:
 
 | | Go | Rust |
 | --- | --- | --- |
@@ -142,4 +154,4 @@ In an answer, Rust gives `None` for a part that the server left out. Go gives 0 
 
 When a number is missing that the server must send, such as `more`, Go gives 0, and Rust gives an error.
 
-Neither client has calls for `/v1/info`, the schema, load, export, metrics, pages and MCP.
+Neither client has public calls for `/v1/info`, the schema, load, export, metrics, pages and MCP.

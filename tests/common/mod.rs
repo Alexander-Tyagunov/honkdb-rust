@@ -192,6 +192,10 @@ struct State {
     requests: Mutex<Vec<Request>>,
     handshakes: Mutex<Vec<Handshake>>,
     connections: AtomicUsize,
+    /// Nothing listens at the address after this connection.
+    last_connection: AtomicUsize,
+    /// The server closes each connection after this one before its TLS handshake.
+    last_handshake: AtomicUsize,
     open: AtomicUsize,
     is_stopped: AtomicBool,
 }
@@ -220,23 +224,33 @@ impl Server {
             requests: Mutex::default(),
             handshakes: Mutex::default(),
             connections: AtomicUsize::new(0),
+            last_connection: AtomicUsize::new(usize::MAX),
+            last_handshake: AtomicUsize::new(usize::MAX),
             open: AtomicUsize::new(0),
             is_stopped: AtomicBool::new(false),
         });
         let shared = Arc::clone(&state);
         let thread = thread::spawn(move || {
-            for stream in listener.incoming() {
+            loop {
+                let accepted = listener.accept();
                 if shared.is_stopped.load(Ordering::SeqCst) {
                     return;
                 }
-                let Ok(stream) = stream else { continue };
+                let Ok((stream, _)) = accepted else { continue };
                 let connection = shared.connections.fetch_add(1, Ordering::SeqCst) + 1;
                 shared.open.fetch_add(1, Ordering::SeqCst);
-                let shared = Arc::clone(&shared);
-                thread::spawn(move || {
-                    serve(&shared, stream, connection);
-                    shared.open.fetch_sub(1, Ordering::SeqCst);
-                });
+                let state = Arc::clone(&shared);
+                let answer = move || {
+                    serve(&state, stream, connection);
+                    state.open.fetch_sub(1, Ordering::SeqCst);
+                };
+                if connection == shared.last_connection.load(Ordering::SeqCst) {
+                    // The address must be closed before the client gets an answer.
+                    drop(listener);
+                    thread::spawn(answer);
+                    return;
+                }
+                thread::spawn(answer);
             }
         });
         Server { address, state, thread: Some(thread) }
@@ -273,6 +287,16 @@ impl Server {
         self.state.connections.load(Ordering::SeqCst)
     }
 
+    /// Refuses each connection after this number of them.
+    pub fn refuse_after(&self, connections: usize) {
+        self.state.last_connection.store(connections, Ordering::SeqCst);
+    }
+
+    /// Takes each connection after this number of them too, but closes it before the TLS handshake.
+    pub fn break_handshakes_after(&self, connections: usize) {
+        self.state.last_handshake.store(connections, Ordering::SeqCst);
+    }
+
     /// Waits until no connection is open.
     pub fn wait_until_free(&self) {
         let start = Instant::now();
@@ -296,6 +320,9 @@ fn serve(state: &State, mut tcp: TcpStream, connection: usize) {
     // Small pieces must also arrive as small pieces.
     tcp.set_nodelay(true).unwrap();
     let Some(config) = &state.tls else { return answer_all(state, &mut tcp, connection) };
+    if connection > state.last_handshake.load(Ordering::SeqCst) {
+        return;
+    }
     let mut session = ServerConnection::new(Arc::clone(config)).unwrap();
     while session.is_handshaking() {
         if session.complete_io(&mut tcp).is_err() {

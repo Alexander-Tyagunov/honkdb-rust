@@ -43,7 +43,8 @@ pub enum Kind {
     /// The answer is not one of a LobsterDB server, is cut, is too large, or belongs to another request.
     Protocol,
     /// A write was sent, but there is no clear answer. It can be saved. Look at the data before you send
-    /// it again. The client never sends it again itself.
+    /// it again. The client itself sends it again only with
+    /// [`Options::write_keys`](crate::Options::write_keys), and this error can come after that too.
     UnknownOutcome,
 }
 
@@ -180,8 +181,10 @@ impl Error {
 
     /// Tells that a call with a write ended before its write. An error of the server says it itself.
     pub(crate) fn nothing_saved(mut self) -> Self {
-        if self.0.code.is_empty() && matches!(self.0.kind, Kind::Connection | Kind::Timeout) {
-            self.0.reason.to_mut().push_str(", and nothing was saved");
+        const END: &str = ", and nothing was saved";
+        let is_from_client = matches!(self.0.kind, Kind::Connection | Kind::Timeout);
+        if self.0.code.is_empty() && is_from_client && !self.0.reason.ends_with(END) {
+            self.0.reason.to_mut().push_str(END);
         }
         self
     }
@@ -236,8 +239,8 @@ impl Error {
     /// is in the text of the error. The server has the code `"result_too_large"` for its own limit.
     /// `"repeated_name"`: an object of the answer has a name twice, so its
     /// meaning is not clear. `"invalid_text"`: a name in the answer has only one half of a character.
-    /// `"request_check_failed"`: the answer does not have the value of `Lobster-Request-Check` that the request had. [`Client::edit`](crate::Client::edit) also gives
-    /// `"record_not_found"` itself, then without a status.
+    /// `"request_check_failed"`: the answer does not have the value of `Lobster-Request-Check` that the request
+    /// had. [`Client::edit`](crate::Client::edit) also gives `"record_not_found"` itself, then without a status.
     pub fn code(&self) -> Option<&str> {
         Some(self.0.code.as_str()).filter(|code| !code.is_empty())
     }

@@ -17,7 +17,9 @@ client cannot do. In short:
 - The token goes only to the given address, and over plain http only to this computer. It is in no error, no summary
   and no log. The client writes no log. The library that checks the certificate can report its errors through the
   crate `log`, but it never gets the token.
-- A write without a clear answer is an own kind of error, and the client never sends it again itself.
+- A write without a clear answer is an own kind of error. The client itself sends a write again only with
+  `Options::write_keys`, and then with the same random key, so that the server saves it only once. The key is in no
+  error, no summary and no log.
 
 The name and the content of a file, and all values, come from the persons who saved them. Check them before you use
 them as a path, a command or HTML.

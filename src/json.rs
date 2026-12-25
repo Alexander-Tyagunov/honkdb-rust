@@ -12,7 +12,7 @@ use crate::scan::{self, Clock, Names, Walker};
 const MAX_ANSWER_DEPTH: usize = 131;
 
 /// The names that the client reads in an answer.
-const API_NAMES: [&str; 40] = [
+const API_NAMES: [&str; 42] = [
     "after",
     "at",
     "before",
@@ -32,6 +32,7 @@ const API_NAMES: [&str; 40] = [
     "file",
     "hint",
     "id",
+    "idempotency",
     "inserted_ids",
     "message",
     "more",
@@ -44,6 +45,7 @@ const API_NAMES: [&str; 40] = [
     "rows",
     "scanned",
     "schema",
+    "seconds",
     "size",
     "start",
     "states",

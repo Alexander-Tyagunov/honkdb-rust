@@ -1,6 +1,7 @@
 //! Starts the program `lobster`, whose path is in `LOBSTER_BIN`, with its own database in the temporary folder.
 
 use std::fs::{self, File};
+use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -10,9 +11,13 @@ use std::time::Duration;
 
 use lobsterdb::Client;
 
+use super::Request;
+
 pub struct RealServer {
     pub folder: PathBuf,
     bin: PathBuf,
+    /// Starts the server, also a second time on the same port.
+    serve: Command,
     process: Child,
     port: u16,
 }
@@ -42,21 +47,28 @@ impl RealServer {
         let mut serve = Command::new(&bin);
         serve.arg("serve").arg(&database).args(["--listen", &format!("127.0.0.1:{port}")]);
         add(&mut serve, &folder);
-        let process = serve
-            .env_clear()
-            .stdin(Stdio::null())
-            .stdout(log.try_clone().unwrap())
-            .stderr(log)
-            .spawn()
-            .unwrap();
-        let server = RealServer { folder, bin, process, port };
+        serve.env_clear().stdin(Stdio::null()).stdout(log.try_clone().unwrap()).stderr(log);
+        let process = serve.spawn().unwrap();
+        let server = RealServer { folder, bin, serve, process, port };
+        server.wait();
+        server
+    }
+
+    /// Waits until the server takes connections.
+    fn wait(&self) {
         for _ in 0..200 {
-            if TcpStream::connect(("127.0.0.1", port)).is_ok() {
-                return server;
+            if TcpStream::connect(("127.0.0.1", self.port)).is_ok() {
+                return;
             }
             thread::sleep(Duration::from_millis(25));
         }
-        panic!("the server did not start: {}", server.log());
+        panic!("the server did not start: {}", self.log());
+    }
+
+    /// Starts the server again after [`RealServer::stop`], with the same database.
+    pub fn start_again(&mut self) {
+        self.process = self.serve.spawn().unwrap();
+        self.wait();
     }
 
     pub fn url(&self) -> String {
@@ -82,6 +94,7 @@ impl RealServer {
         fs::read_to_string(self.folder.join("log")).unwrap()
     }
 
+    /// Ends the server at once, without a chance to finish its work.
     pub fn stop(&mut self) {
         self.process.kill().unwrap();
         self.process.wait().unwrap();
@@ -102,4 +115,21 @@ fn run(bin: &Path, before: &[&str], database: &Path, after: &[&str]) -> String {
     let output = command.args(before).arg(database).args(after).env_clear().output().unwrap();
     assert!(output.status.success(), "{before:?}: {}", String::from_utf8_lossy(&output.stderr));
     String::from_utf8(output.stdout).unwrap()
+}
+
+/// Sends a request to the real server, and gives the bytes of its answer.
+pub fn forward(request: &Request, address: &str) -> Vec<u8> {
+    let mut head = format!("{} {} HTTP/1.1\r\n", request.method, request.path);
+    for (name, value) in &request.headers {
+        if !["host", "connection"].contains(&name.to_lowercase().as_str()) {
+            head.push_str(&format!("{name}: {value}\r\n"));
+        }
+    }
+    head.push_str(&format!("Host: {address}\r\nConnection: close\r\n\r\n"));
+    let mut tcp = TcpStream::connect(address).unwrap();
+    tcp.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    tcp.write_all(&[head.as_bytes(), &request.body].concat()).unwrap();
+    let mut answer = Vec::new();
+    tcp.read_to_end(&mut answer).unwrap();
+    answer
 }

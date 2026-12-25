@@ -13,6 +13,7 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(40);
 /// The server gives the bytes of a file 120 s.
 const FILE_TIMEOUT: Duration = Duration::from_secs(150);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const WRITE_KEYS: bool = false;
 
 /// The settings of a new [`Client`](crate::Client).
 ///
@@ -25,6 +26,7 @@ pub struct Options {
     pub(crate) connect: Duration,
     pub(crate) roots: Option<RootCertStore>,
     pub(crate) reuse: bool,
+    pub(crate) write_keys: bool,
 }
 
 impl Options {
@@ -60,6 +62,26 @@ impl Options {
         self.reuse = reuse;
         self
     }
+
+    /// Tells if the client sends a write again when its answer was lost. The default is false. With true, `write`
+    /// and `edit` give each write its own key, and the server saves the changes of one key only once.
+    ///
+    /// Turn keys on only if the server's clock is kept right automatically. If the server's clock jumps forward, a
+    /// repeated write can be saved twice.
+    ///
+    /// - The client asks the server first if it has keys. That is one more request before the first write, and
+    ///   again after 10 minutes. A server without keys gets the write without one, and no second try.
+    /// - The client makes at most 3 tries, all in the time of the call. A slow answer gets no second try.
+    /// - [`Kind::UnknownOutcome`](crate::Kind::UnknownOutcome) can still come. A new call has a new key, so it
+    ///   can save the changes a second time. Look at the data first.
+    /// - All servers behind one address must be one LobsterDB, and not copies.
+    /// - LobsterDB 0.1.0 cannot open a database after the first write with a key.
+    ///
+    /// The guide has more about it.
+    pub fn write_keys(mut self, write_keys: bool) -> Self {
+        self.write_keys = write_keys;
+        self
+    }
 }
 
 pub(crate) fn more_than_zero(time: Duration) -> Result<Duration, Error> {
@@ -74,6 +96,7 @@ impl Default for Options {
             connect: CONNECT_TIMEOUT,
             roots: None,
             reuse: true,
+            write_keys: WRITE_KEYS,
         }
     }
 }

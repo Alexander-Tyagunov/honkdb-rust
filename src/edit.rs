@@ -2,13 +2,14 @@
 //! changed the fields that it read.
 
 use std::collections::HashSet;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::answer::{self, Found, WriteResult};
 use crate::client::Client;
 use crate::error::{Error, Kind};
+use crate::moment::Limit;
 use crate::request::{self, Change, Query, WriteOptions};
-use crate::transport::{self, Call};
+use crate::transport::Call;
 use crate::value::Record;
 
 const OP: &str = "edit";
@@ -94,13 +95,13 @@ impl Client {
         options: &WriteOptions,
         mut function: impl FnMut(&Record) -> Result<Record, E>,
     ) -> Result<Option<WriteResult>, E> {
+        let limit = self.transport.start(self.call);
         let query = query(collection, id, fields)?.body()?;
-        let end = transport::end_after(self.call);
         let mut run = 1;
         loop {
             // The connection of the read is free before the function runs. So a panic of the function harms
             // nothing, and the function can use the client.
-            let found = self.read_fields(&query, id, fields, end)?;
+            let found = self.read_fields(&query, id, fields, limit)?;
             let record = function(&found.record)?;
             if record.is_empty() {
                 return Ok(None);
@@ -110,13 +111,13 @@ impl Client {
                 return Err(Error::refuse(reason).into());
             }
             let change = Change::update(collection, id, record).expected(found.originals);
-            match self.write_fields(change, options, end) {
+            match self.write_fields(change, options, limit) {
                 Ok(saved) => return Ok(Some(saved)),
-                // Only a certain answer has this kind: the write was sent one time, and nothing was saved.
+                // Only a certain answer to the first try of a write has this kind, so nothing was saved.
                 Err(error) if error.kind() == Kind::RecordChanged && run < MAX_RUNS => {}
                 Err(error) => return Err(error.into()),
             }
-            self.wait_after(run, end)?;
+            self.wait_after(run, limit)?;
             run += 1;
         }
     }
@@ -126,17 +127,13 @@ impl Client {
         body: &str,
         id: i64,
         fields: &[&str],
-        end: Instant,
+        limit: Limit,
     ) -> Result<Found, Error> {
-        let call = Call {
-            is_read: true,
-            can_repeat: true,
-            limit: time_left(end)?,
-            ..self.post(OP, "/v1/query", body)
-        };
+        self.time_left(limit)?;
+        let call = Call { is_read: true, can_repeat: true, ..self.post(OP, "/v1/query", body) };
         let found = self
             .transport
-            .send(&call)
+            .send_until(&call, limit)
             .and_then(|answer| {
                 self.read(&call, answer, |body, _| answer::read_fields(body, id, fields))
             })
@@ -155,27 +152,28 @@ impl Client {
         &self,
         change: Change,
         options: &WriteOptions,
-        end: Instant,
+        limit: Limit,
     ) -> Result<WriteResult, Error> {
         let body = request::write_body(&[change], options, false)?;
-        let call = Call { limit: time_left(end)?, ..self.post(OP, "/v1/write", &body) };
-        self.read(&call, self.transport.send(&call)?, |body, id| answer::read_write(body, id, 1))
+        self.time_left(limit)?;
+        // An earlier run can have sent a write, so "nothing was sent" is not enough.
+        self.save(OP, &body, 1, limit).map_err(Error::nothing_saved)
     }
 
     /// Two clients that met one time must not meet again.
-    fn wait_after(&self, run: u32, end: Instant) -> Result<(), Error> {
+    fn wait_after(&self, run: u32, limit: Limit) -> Result<(), Error> {
         let wait = self.transport.random_part(FIRST_WAIT * (1 << (run - 1)));
-        if wait >= time_left(end)? {
+        if wait >= self.time_left(limit)? {
             return Err(out_of_time());
         }
         std::thread::sleep(wait);
         Ok(())
     }
-}
 
-fn time_left(end: Instant) -> Result<Duration, Error> {
-    let left = end.saturating_duration_since(Instant::now());
-    if left.is_zero() { Err(out_of_time()) } else { Ok(left) }
+    fn time_left(&self, limit: Limit) -> Result<Duration, Error> {
+        let left = limit.left(self.transport.clocks.now());
+        if left.is_zero() { Err(out_of_time()) } else { Ok(left) }
+    }
 }
 
 fn out_of_time() -> Error {

@@ -4,15 +4,12 @@
 
 mod common;
 
-use std::io::{Read, Write};
-use std::net::TcpStream;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Barrier, Mutex};
 use std::thread;
-use std::time::Duration;
 
-use common::real::RealServer;
-use common::{Random, Reply, Request, Server};
+use common::real::{RealServer, forward};
+use common::{Random, Reply, Server};
 use lobsterdb::{
     Appointment, Change, Client, Date, Decimal, Error, Kind, Options, Query, Record, Timestamp,
     Value, WriteOptions,
@@ -153,23 +150,6 @@ fn no_addition_is_lost() {
         runs.load(Ordering::Relaxed) > all,
         "the clients never met, so this test shows nothing"
     );
-}
-
-/// Sends a request to the real server, and gives the bytes of its answer.
-fn forward(request: &Request, address: &str) -> Vec<u8> {
-    let mut head = format!("{} {} HTTP/1.1\r\n", request.method, request.path);
-    for (name, value) in &request.headers {
-        if !["host", "connection"].contains(&name.to_lowercase().as_str()) {
-            head.push_str(&format!("{name}: {value}\r\n"));
-        }
-    }
-    head.push_str(&format!("Host: {address}\r\nConnection: close\r\n\r\n"));
-    let mut tcp = TcpStream::connect(address).unwrap();
-    tcp.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
-    tcp.write_all(&[head.as_bytes(), &request.body].concat()).unwrap();
-    let mut answer = Vec::new();
-    tcp.read_to_end(&mut answer).unwrap();
-    answer
 }
 
 #[test]

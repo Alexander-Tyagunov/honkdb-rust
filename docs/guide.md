@@ -191,15 +191,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 `dry_run` saves nothing and shows the records before and after. `preview.more` is the number of records that are not
 in the answer.
 
-`saved.inserted_ids` has one entry for each new record, in the order of the changes. An entry is `None` only in
-an answer that the server repeats for an `Idempotency-Key`. This client sends no such key, so it is not `None` now.
+`saved.inserted_ids` has one entry for each new record, in the order of the changes. An entry can be `None` only when
+`saved.replayed` is true, see [Send a write again](#send-a-write-again). The record is saved then too.
 
 `saved.defaults` can leave out a new record. Use its `id` to find the record, and not its position.
 
 ### Unknown outcome
 
 After `Kind::UnknownOutcome`, the changes can be saved or not. This happens when a byte of the request perhaps
-left the client, and no clear answer came. The client never sends a write again itself, also not after a timeout.
+left the client, and no clear answer came. Without the option in the next part, the client never sends a write again.
 
 `dry_run` gives this error too when the answer does not say that it was a dry run. Then the server perhaps does not
 know dry runs, and saved the changes.
@@ -207,8 +207,36 @@ know dry runs, and saved the changes.
 Find out with a query for something that only this write has, such as the number of an order. Send the changes
 again only when it is not there.
 
-When the client could not connect, or the TLS handshake failed, the error ends with "nothing was sent". Then
-nothing is saved.
+When the client could not connect, the TLS handshake failed, or the time was over before the client sent the write,
+the error ends with "nothing was sent" or "nothing was saved". Then nothing is saved.
+
+### Send a write again
+
+With `Options::new().write_keys(true)`, the client can send a write again when its answer was lost. This is for `write`
+and `edit`, and not for `upload_file` and `backup`. Each write, and each run of `edit`, gets its own random key. The
+server keeps the key together with the changes, so it saves them only once. When an earlier try was saved, the server
+repeats its answer. Then `saved.replayed` is true, and the answer has no `defaults` and no `triggers`.
+
+Turn keys on only if the server's clock is kept right automatically. If the server's clock jumps forward, a repeated
+write can be saved twice.
+
+- The client sends one more request before the first write, and again after 10 minutes: it asks the server if it has
+  keys. When this request fails, the write is not sent. A server without keys gets the write without a key and only
+  one time.
+- The client sends a write again only when the connection broke, the answer was cut, or the answer did not have the
+  right check value, for example a `502` of a proxy. It makes at most 3 tries, each on a new connection, with a short
+  random wait. The time limit of the call holds for all of it, so a slow answer gets no second try.
+- No try starts when more than half of the time that the server keeps a key has passed since the first one. The client
+  looks at two clocks just before it sends: the steady one of the program, and the clock of the computer. When one of
+  them says that it is too late, or the clock of the computer went back, the result is `Kind::UnknownOutcome`.
+- The function of `edit` does not run again because of a lost answer.
+- **`Kind::UnknownOutcome` can still come**, when no try got a clear answer. If you call `write` again then, it has a
+  new key and can save the changes a second time. So look first, as above.
+- **All servers behind one address must be one LobsterDB**, and not copies. A copy, or a database that somebody
+  restored from a backup, does not know the newer keys.
+- A token can have 200,000 keys that the server still keeps. With the usual time of the server, this is about 47 writes
+  in a second. Above that, the server is busy and saves nothing. So put several changes into one `write`.
+- LobsterDB 0.1.0 cannot open the database after the first write with a key.
 
 ## Files
 
@@ -303,6 +331,15 @@ The client cannot stop two things in time:
   network for that, for example to look for a certificate that was taken back. So a call can take longer. On Linux,
   and always with `Options::root_cas`, the client checks the certificate itself, without the network.
 
+**When the computer sleeps during a call**, the steady clock of the program can stand still, for example on macOS and
+Linux. So the client also looks at the clock of the computer, directly before each try of each call. When one of the two
+says that the time is over, it does not send, and the error is `Kind::Timeout`. After a write was sent, it is
+`Kind::UnknownOutcome`. When the clock of the computer went back before the first try, only the steady one counts.
+
+A small gap stays: the computer can fall asleep between this check and the sending. So a write can arrive late, after
+the sleep. `Change::expected` protects newer data then: the server saves nothing when the record has other values now.
+`edit` always does this.
+
 The client repeats only `describe`, `query`, `history`, `download_file`, `health` and `ready`, with at most three
 attempts:
 
@@ -311,7 +348,10 @@ attempts:
   wait, because "not ready" is its answer,
 - one time after an answer without the right check value, or one that belongs to another request.
 
-`edit` repeats its reads in the same way. It sends each write one time. Only after the certain answer that the record
+`write` and `edit` send a write again only with `Options::write_keys`, see
+[Send a write again](#send-a-write-again).
+
+`edit` repeats its reads in the same way as `query`. Only after the certain answer that the record
 changed, it starts a new run with a new read. Before that, it waits a random time of at most 20, 40, 80 and 160 ms.
 
 ## Connections and safety
