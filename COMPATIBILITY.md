@@ -103,7 +103,6 @@ examples.
 Not tested:
 
 - A released LobsterDB 0.2.0
-- `Options::write_keys`
 - Rust 1.85
 - Linux and Windows
 
