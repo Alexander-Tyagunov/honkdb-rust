@@ -26,7 +26,7 @@ use serde_json::value::RawValue;
 use serde_json::{Value as Json, json};
 
 /// The version of the cases that this file knows.
-const VERSION: &str = "1.3";
+const VERSION: &str = "1.4";
 
 const NO_CALL: &str = "the client has no call for this route or this method";
 const OWN_HEADERS: &str = "a caller cannot set or change this header";
@@ -36,7 +36,7 @@ const OWN_JSON: &str = "the client writes the JSON itself, so it cannot send thi
 const OWN_LIMIT: &str = "the client refuses this input before it sends it";
 const OWN_TYPE: &str = "the client always sends the type of a decimal or a float in its right form";
 /// [`the_client_refuses_these_cases_itself`] sends these, and those with [`OWN_ID`].
-const OWN_EXPECTED: &str = "the client refuses an empty `expected` before it sends it";
+const OWN_EXPECTED: &str = "the client refuses an `expected` without a field before it sends it";
 const OWN_ID: &str = "the client refuses this id before it sends it";
 const NUMBER_ID: &str = "an id is an integer here, so it cannot have a zero in front";
 const NO_KEY: &str = "the client sends no Idempotency-Key";
@@ -84,7 +84,32 @@ const SKIPPED: &[(&str, &str, &[&str])] = &[
         ],
     ),
     ("connection", OWN_JSON, &["the role comes before the body"]),
-    ("expected", OWN_EXPECTED, &["old values: no field"]),
+    (
+        "expected",
+        OWN_EXPECTED,
+        &[
+            "old values: no field",
+            "old values: no field before a delete",
+            "old values: null",
+            "old values: null before a delete",
+            "old values: null for a missing record",
+            "old values: null for a hidden record",
+            "old values: null for a visible record",
+        ],
+    ),
+    (
+        "expected",
+        NO_CALL,
+        &[
+            "old values: no field in a load",
+            "old values: null in a load",
+            "old values: no field in a load before a delete",
+            "old values: null in a load before a delete",
+            "old values: null for a missing record in a load",
+            "old values: null for a hidden record in a load",
+            "old values: null for a visible record in a load",
+        ],
+    ),
     (
         "export",
         NO_CALL,
@@ -306,6 +331,16 @@ const SKIPPED: &[(&str, &str, &[&str])] = &[
     ),
     (
         "values",
+        NO_CALL,
+        &[
+            "numbers in json: read a long fraction",
+            "numbers in json: read a whole number above 2^64",
+            "numbers in json: read a zero with a minus",
+            "numbers in json: read an exponent",
+        ],
+    ),
+    (
+        "values",
         OWN_TYPE,
         &["a decimal as a number", "a fraction without a type", "an unknown type"],
     ),
@@ -437,20 +472,23 @@ fn joined_parts(case: &Json) -> String {
     list(&case["parts"]).iter().map(part).collect()
 }
 
-/// Reads the changes from the bytes of a case. Each value keeps its text, such as a number with 309 digits.
-fn exact_changes(body: &str) -> Vec<Change> {
-    type Changes = BTreeMap<String, Box<RawValue>>;
-    let mut body: BTreeMap<String, Vec<Changes>> = serde_json::from_str(body).unwrap();
+/// Reads the changes from the bytes of a case, and if it is a dry run. Each value keeps its text, such as a number
+/// with 309 digits.
+fn exact_changes(body: &str) -> (Vec<Change>, bool) {
+    type Members = BTreeMap<String, Box<RawValue>>;
+    let mut body: Members = serde_json::from_str(body).unwrap();
     let changes = body.remove("changes").unwrap();
+    let changes: Vec<Members> = serde_json::from_str(changes.get()).unwrap();
+    let is_dry_run = body.remove("dry_run").is_some_and(|raw| raw.get() == "true");
     assert!(body.is_empty());
-    let change = |mut members: Changes| {
+    let change = |mut members: Members| {
         let op: String = serde_json::from_str(members.remove("op").unwrap().get()).unwrap();
         let exact = |raw: &RawValue| Value::from(lobsterdb::Json::parse(raw.get()).unwrap());
         let members: Record =
             members.iter().map(|(name, raw)| (name.as_str(), exact(raw))).collect();
         Change::operation(op, members)
     };
-    changes.into_iter().map(change).collect()
+    (changes.into_iter().map(change).collect(), is_dry_run)
 }
 
 /// Decodes `%C3%A4` and the like.
@@ -506,7 +544,11 @@ fn send(db: &Client, case: &Json) -> Result<Json, Error> {
             db.query(&query).map(|result| shown_result(&result))
         }
         ("POST", "/v1/write") if case.get("parts").is_some() => {
-            let changes = exact_changes(&joined_parts(case));
+            let (changes, is_dry_run) = exact_changes(&joined_parts(case));
+            if is_dry_run {
+                let result = db.dry_run(&changes, &WriteOptions::new())?;
+                return Ok(json!({ "committed": false, "dry_run": true, "more": result.more }));
+            }
             let result = db.write(&changes, &WriteOptions::new())?;
             Ok(shown_change(result.change))
         }

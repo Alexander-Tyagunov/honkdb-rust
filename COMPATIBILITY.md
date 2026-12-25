@@ -16,19 +16,20 @@ The tests are written for this version of LobsterDB. They have not run with it y
 
 | | |
 | --- | --- |
-| Commit | `7401795bf5b465b7a9fb5c663ffd70be5badb66570f80701c702d9911e048af9` |
+| Commit | `ce315873711b0bd667dfb547d84c36c5141f3409703c345561d63214a71f82ae` |
 | Version | 0.2.0 |
-| SHA-256 of the program for the tests | `e567106c57c2d43e0b3fa7e43d6995d3e8ff5a0b7df89d271cbd78ee6715560e` |
-| Shared cases of the API | 1.3, from the same commit |
+| SHA-256 of the program for the tests | `5c08845e0c3a3cc05fe5938e3b059e34ed7da87f61619636e3b0c53509ecc8c1` |
+| Shared cases of the API | 1.4, from the same commit |
 
-`conformance/` has an unchanged copy of these cases and of `openapi.yaml`. `tests/conformance.rs` runs 107 of the 287
+`conformance/` has an unchanged copy of these cases and of `openapi.yaml`. `tests/conformance.rs` runs 118 of the 315
 cases. It lists each of the others with the reason, in most cases because the client has no call for the route or
 sends no `Idempotency-Key`.
 
 ### Numbers in a `json` value
 
-The server keeps whole numbers from -2^63 to 2^64 - 1 exactly. It rounds each other number to a 64-bit float. So the
-test `a_json_number_keeps_each_digit` does not run, and `a_json_number_of_64_bits_stays_the_same` does.
+The server keeps the text of each number, with at most 1,000 digits and an exponent from -400 to 400. Some earlier
+builds keep only whole numbers from -2^63 to 2^64 - 1 exactly, and round each other number to a 64-bit float. The test
+`a_json_number_keeps_each_digit` shows what a server does.
 
 ### Floats and `edit` with an older server
 
@@ -57,8 +58,9 @@ server. `OWN_ID` in `tests/conformance.rs` has their names, and a test shows tha
 
 ### Expected values
 
-The client refuses an `expected` without a field before it sends it. So the shared case "old values: no field" does not
-run with a server. The same test shows that the client refuses it.
+The client refuses an `expected` without a field, and null in its place, before it sends it. So 7 shared cases do
+not run with a server. `OWN_EXPECTED` in `tests/conformance.rs` has their names, and the same test shows that the
+client refuses each of them.
 
 ### Levels
 
@@ -85,7 +87,7 @@ the tests with a real server, the shared cases 1.1 that this client can run, and
 
 Not tested:
 
-- LobsterDB 0.2.0 and the shared cases 1.3
+- LobsterDB 0.2.0 and the shared cases 1.4
 - `edit`, `try_edit` and `Change::expected`, which are newer than this run
 - The present reader of JSON, with its limits for time and levels, which is newer too
 - Rust 1.85

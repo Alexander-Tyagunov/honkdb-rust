@@ -72,7 +72,5 @@ echo "== documents"
 clean cargo doc -j 2 --locked --offline --no-deps
 echo "== tests, also those with the server"
 # With --all-targets, Cargo does not make the programs of the examples, and a test runs them.
-# The test that is left out fails because of a rule of the server. COMPATIBILITY.md has the reason.
-clean cargo test -j 2 --locked --offline -- --include-ignored --skip a_json_number_keeps_each_digit
-echo "Not run: a_json_number_keeps_each_digit in tests/server.rs."
-echo "All other checks passed. SKIPPED in tests/conformance.rs has the shared cases that this client cannot run."
+clean cargo test -j 2 --locked --offline -- --include-ignored
+echo "All checks passed. SKIPPED in tests/conformance.rs has the shared cases that this client cannot run."

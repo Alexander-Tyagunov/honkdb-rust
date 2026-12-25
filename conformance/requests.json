@@ -42,5 +42,5 @@
   {"name": "a link to the id 0", "path": "/v1/write", "token": "write", "json": {"changes": [{"op": "insert", "collection": "orders", "record": {"product": "0"}}]}, "answer": {"status": 400, "code": "invalid_value"}},
   {"name": "a history without lines","path": "/v1/history", "token": "write", "json": {"limit": 0}, "answer": {"status": 400, "code": "invalid_input"}},
   {"name": "more than the most lines of the history", "path": "/v1/history", "token": "write", "json": {"limit": 1001}, "answer": {"status": 200, "has": {"more": 0}}},
-  {"name": "the limits for a client", "method": "GET", "path": "/v1/info", "token": "read", "answer": {"status": 200, "has": {"limits": {"request_bytes": 4194304, "mcp_request_bytes": 1048576, "response_bytes": 16777216, "file_bytes": 26214400, "load_bytes": "$count"}}}}
+  {"name": "the limits for a client", "method": "GET", "path": "/v1/info", "token": "read", "answer": {"status": 200, "has": {"limits": {"request_bytes": 4194304, "mcp_request_bytes": 1048576, "response_bytes": 16777216, "write_work_bytes": 134217728, "file_bytes": 26214400, "load_bytes": "$count"}}}}
 ]}

@@ -465,7 +465,7 @@ components:
                 "409": [id_exists, not_unique, broken_link, backup_running, no_backup_dir, cursor_expired, key_reused, record_changed]
                 "413": [request_too_large]
                 "421": [wrong_host]
-                "422": [required, check_failed, query_too_large, query_timeout, result_too_large]
+                "422": [required, check_failed, query_too_large, query_timeout, result_too_large, write_too_large]
                 "429": [rate_limited]
                 "500": [internal]
                 "503": [busy]
@@ -658,7 +658,8 @@ components:
       description: >-
         Values that the client read before. It needs the right to read the record and each field. Computed fields and
         fields with the type file or json are not allowed. When one value is different now, nothing is saved, and the
-        answer is 409 record_changed with only the position of the change. README.md has the order of the checks.
+        answer is 409 record_changed with only the position of the change. An empty object and null are 400, and only a
+        missing member means no comparison. README.md has the order of the checks.
         Only in /v1/write and in the tool write of /mcp.
       x-state: draft
       type: object
@@ -871,6 +872,10 @@ components:
       properties:
         name: { const: lobsterdb }
         version: { type: string }
+        commit:
+          description: The commit of the source, only as information. Missing in an earlier server.
+          type: string
+          pattern: "^(unknown|([0-9a-f]{40}|[0-9a-f]{64})(, changed)?)$"
         api: { const: "1" }
         instance: { type: string, pattern: "^[0-9a-f]{32}$" }
         token:
@@ -903,8 +908,10 @@ components:
         limits:
           type: object
           description: >-
-            load_bytes and mcp_request_bytes are missing in a version that does not have these limits. A client MUST NOT
-            guess them. Draft: a server with load_create or load_refs also has load_labels, the most labels of a load (100000),
+            load_bytes, mcp_request_bytes and write_work_bytes are missing in a version that does not have these limits. A
+            client MUST NOT guess them. write_work_bytes is the most bytes of records that the changes of one write can read
+            and write. request_bytes and load_bytes depend on the memory of the server, so a client MUST read them here.
+            Draft: a server with load_create or load_refs also has load_labels, the most labels of a load (100000),
             and load_head_bytes, the most bytes of its first line (1048576).
           required: [request_bytes, response_bytes, file_bytes, rows, requests_per_second]
           additionalProperties: { $ref: "#/components/schemas/Count" }
@@ -912,7 +919,11 @@ components:
       type: object
       required: [version, zone, caller, collections]
       properties:
-        version: { type: string, description: Changes with each part of this answer except count. }
+        version:
+          type: string
+          description: >-
+            Changes with each part of this answer except count. For a token with a role of the database, it also changes
+            with the rule of this role and after each start of the server.
         zone: { type: string }
         history:
           description: Missing for a token with a role of the database

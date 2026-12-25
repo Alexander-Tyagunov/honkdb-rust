@@ -213,25 +213,13 @@ fn a_value_cannot_change_a_query() {
 }
 
 #[test]
-#[ignore = "the server rounds a number in json that is not a whole number to 64 bits"]
+#[ignore = "needs LOBSTER_BIN"]
 fn a_json_number_keeps_each_digit() {
     let server = RealServer::start("new");
     let db = server.client("admin");
-    let sent = Json::parse(r#"{"a":[1.00000000000000000001,null]}"#).unwrap();
-    let insert = Change::insert("products", Record::from([("more", sent.clone().into())]));
-    db.write(&[products()], &WriteOptions::new()).unwrap();
-    db.write(&[insert], &WriteOptions::new()).unwrap();
-    let result = db.query(&Query::new("products | select more")).unwrap();
-    assert_eq!(shown(&result.rows[0][0]), sent.as_str());
-}
-
-#[test]
-#[ignore = "needs LOBSTER_BIN"]
-fn a_json_number_of_64_bits_stays_the_same() {
-    let server = RealServer::start("new");
-    let db = server.client("admin");
     let text = concat!(
-        "{\"a\":[18446744073709551615,-9223372036854775808,9007199254740993,",
+        "{\"a\":[1.00000000000000000001,null,0.1234567890123456789012345,1.50,-0,1.50e3,1E+2,1e-400,",
+        "18446744073709551615,18446744073709551617,-9223372036854775808,9007199254740993,",
         "0.9452706955539223,0.19688968915087834,0.30000000000000004]}"
     );
     let sent = Json::parse(text).unwrap();

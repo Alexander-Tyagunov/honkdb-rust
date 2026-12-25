@@ -73,9 +73,11 @@ The client sends 0 and an empty text as they are, with two exceptions:
 exact text and does not calculate: give the text to the number library of your choice.
 
 `Value::Json` keeps the text of the server without a change. An object in it can have a name twice, because the
-server saves the text of a user as it is. The server keeps whole
-numbers from -2^63 to 2^64 - 1 in it. It rounds each other number to a 64-bit float, without an error, and `1.50` can
-come back as `1.5`. So send a number that must keep all its digits as a string, or use a `decimal` field.
+server saves the text of a user as it is. The server also keeps the text of each number in it, so `1.50` comes back
+as `1.50`. Such a number can have at most 1,000 digits, and an exponent from -400 to 400. The server refuses others
+with the code `invalid_value`, and a number above the largest 64-bit float with `invalid_request`. In the `default`
+of a field, it rounds a number to a 64-bit float. Many other programs round numbers when they read JSON. So send a
+number that must keep all its digits everywhere as a string, or use a `decimal` field.
 
 For `in $name`, give a `Vec` or `Param::list`.
 
@@ -241,7 +243,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 A file can have at most 25 MiB. `upload_file` saves a file in a record that exists. In a `write`, the whole
-request with its files can have at most 4 MiB.
+request with its files can have at most 4 MiB. A server with less than 512 MiB of memory takes at most 1 MiB, and
+refuses more with the code `request_too_large`.
+
+The changes of one `write` can read and write at most 128 MiB of records, and the server starts no new change after
+30 s. For more than that, it gives the code `write_too_large`, and nothing is saved. Then send fewer changes in one
+`write`.
 
 ## Errors
 
