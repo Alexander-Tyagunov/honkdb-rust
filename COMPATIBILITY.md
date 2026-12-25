@@ -16,17 +16,14 @@ The last complete run of the tests was with this version of LobsterDB:
 
 | | |
 | --- | --- |
-| Commit | `ce315873711b0bd667dfb547d84c36c5141f3409703c345561d63214a71f82ae` |
+| Commit | `ad7b36512401087702bb00119ed2aff17188cfb12e7b5ca0b0ffd332a47d80aa` |
 | Version | 0.2.0 |
-| SHA-256 of the program for the tests | `5c08845e0c3a3cc05fe5938e3b059e34ed7da87f61619636e3b0c53509ecc8c1` |
-| Shared cases of the API | 1.4, from the same commit |
-
-This run was before the client got the parts in [New fields and hashes of files](#new-fields-and-hashes-of-files). These
-parts did not run with a server yet.
+| SHA-256 of the program for the tests | `d835f2776f590c04735f4d4d9811fc9432c5e13efbb7073a8ea7ed66f8dfbcc1` |
+| Shared cases of the API | 1.6, from the commit below, which has the same files |
 
 `conformance/` has an unchanged copy of the shared cases 1.6 and of `openapi.yaml`, from the commit
-`aaf901aabf015ad8914a84c245e9c054a3597d2352df72631345b62edba7997c`. `tests/conformance.rs` can run 167 of the 376 cases.
-It lists each of the others with the reason, in most cases because the client has no call for the route or writes the
+`aaf901aabf015ad8914a84c245e9c054a3597d2352df72631345b62edba7997c`. `tests/conformance.rs` runs 167 of the 376 cases. It
+lists each of the others with the reason, in most cases because the client has no call for the route or writes the
 header itself.
 
 ### New fields and hashes of files
@@ -127,7 +124,7 @@ the examples.
 
 Not tested:
 
-- [New fields and hashes of files](#new-fields-and-hashes-of-files) with a server
+- [New fields and hashes of files](#new-fields-and-hashes-of-files) with an older server. The tests use an imitation
 - A released LobsterDB 0.2.0
 - Rust 1.85
 - Linux and Windows
