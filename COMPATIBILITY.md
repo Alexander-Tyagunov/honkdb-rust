@@ -30,9 +30,10 @@ makes its own `Idempotency-Key`.
 `Options::write_keys` needs a server that gives a time in `idempotency` of `/v1/info`. The client reads this before the
 first write and again after 10 minutes. Another server gets each write without a key and only one time.
 
-This differs from the text of the API at the commit above: there, a client reports an unknown outcome when the answer
-to a write has no right `Lobster-Request-Check`. This client does that for a write without a key. It sends a write with
-a key again, on a new connection, and reports an unknown outcome when no try gets a good answer.
+The API at the commit above permits a second try of a write with a key, also when the answer has no right
+`Lobster-Request-Check`: on a new connection, with the same key and the same bytes, with a new check value, and before
+the time of the key ends. The client does it in this way, and only in the first half of that time. It reports an unknown
+outcome when no try gets a good answer. A write without a key gets no second try.
 
 LobsterDB 0.1.0 cannot open a database after the first write with a key.
 
@@ -108,8 +109,8 @@ Not tested:
 
 ## Differences from the Go client
 
-This part does not cover `edit`, `Change::expected` and `Options::write_keys` yet. The other calls and the rules are the same. These
-parts differ:
+This part does not cover `edit`, `Change::expected` and `Options::write_keys` yet. The other calls and the rules are the
+same. These parts differ:
 
 | | Go | Rust |
 | --- | --- | --- |

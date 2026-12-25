@@ -217,6 +217,9 @@ and `edit`, and not for `upload_file` and `backup`. Each write, and each run of 
 server keeps the key together with the changes, so it saves them only once. When an earlier try was saved, the server
 repeats its answer. Then `saved.replayed` is true, and the answer has no `defaults` and no `triggers`.
 
+Turn keys on only if the server's clock is kept right automatically. If the server's clock jumps forward, a repeated
+write can be saved twice.
+
 - The client sends one more request before the first write, and again after 10 minutes: it asks the server if it has
   keys. When this request fails, the write is not sent. A server without keys gets the write without a key and only
   one time.

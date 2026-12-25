@@ -131,6 +131,13 @@ impl Transport {
         })
     }
 
+    /// Replaces the source of the random numbers, but not that of the TLS connections.
+    #[cfg(test)]
+    pub fn replace_random(&mut self, secure_random: &'static dyn rustls::crypto::SecureRandom) {
+        let provider = CryptoProvider::clone(&self.provider);
+        self.provider = Arc::new(CryptoProvider { secure_random, ..provider });
+    }
+
     pub fn close_idle(&self) {
         self.pool.close_idle();
     }
@@ -485,8 +492,7 @@ mod tests {
         let mut transport = Transport::new(address, token, Options::new()).unwrap();
         let life = Duration::from_secs(3600);
         assert!(transport.new_key("write", life).is_ok());
-        let provider = CryptoProvider::clone(&transport.provider);
-        transport.provider = Arc::new(CryptoProvider { secure_random: &NoRandom, ..provider });
+        transport.replace_random(&NoRandom);
         let error = transport.new_key("write", life).err().unwrap();
         assert_eq!(error.kind(), Kind::Connection);
         assert!(error.to_string().ends_with("nothing was sent"), "{error}");

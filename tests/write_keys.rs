@@ -249,7 +249,9 @@ fn a_complete_answer_is_never_asked_for_again() {
         assert_hides(&server, &error);
     }
 
-    let others: [(&str, Answer); 5] = [
+    let others: [(&str, Answer); 7] = [
+        ("too many bytes", |request| Reply::json(request, " ".repeat((17 << 20) + 1))),
+        ("too many levels", |request| Reply::json(request, "[".repeat(132) + &"]".repeat(132))),
         ("no code", |request| Reply::new(request, 409, "application/json", "{}")),
         ("a wrong body", |request| Reply::json(request, r#"{"committed":false}"#)),
         ("a name two times", |request| {

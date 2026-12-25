@@ -66,6 +66,9 @@ impl Options {
     /// Tells if the client sends a write again when its answer was lost. The default is false. With true, `write`
     /// and `edit` give each write its own key, and the server saves the changes of one key only once.
     ///
+    /// Turn keys on only if the server's clock is kept right automatically. If the server's clock jumps forward, a
+    /// repeated write can be saved twice.
+    ///
     /// - The client asks the server first if it has keys. That is one more request before the first write, and
     ///   again after 10 minutes. A server without keys gets the write without one, and no second try.
     /// - The client makes at most 3 tries, all in the time of the call. A slow answer gets no second try.

@@ -121,10 +121,11 @@ mod tests {
         KeyPair, KeyUsagePurpose,
     };
     use rustls::ServerConfig;
+    use rustls::crypto::{GetRandomFailed, SecureRandom};
     use rustls::pki_types::PrivateKeyDer;
 
     use super::*;
-    use crate::common::{Reply, Request, SAVED, Server, TOKEN};
+    use crate::common::{CHECK, Reply, Request, SAVED, Server, TOKEN};
     use crate::{Change, FilePlace, NewFile, Options, Query, Record, Value, WriteOptions};
 
     const NONE: Duration = Duration::ZERO;
@@ -420,6 +421,82 @@ mod tests {
                 assert_eq!(error.kind(), Kind::UnknownOutcome, "{questions} {moved:?}: {error}");
                 assert_eq!(counts(&server), (questions, 1), "{moved:?}");
             }
+        }
+    }
+
+    /// Gives real random numbers, but fails one time.
+    #[derive(Debug)]
+    struct FailsOnce {
+        uses: AtomicUsize,
+        /// The number of the use that fails, starting with 1.
+        at: usize,
+    }
+
+    impl SecureRandom for FailsOnce {
+        fn fill(&self, bytes: &mut [u8]) -> Result<(), GetRandomFailed> {
+            if self.uses.fetch_add(1, Ordering::SeqCst) + 1 == self.at {
+                return Err(GetRandomFailed);
+            }
+            rustls::crypto::aws_lc_rs::default_provider().secure_random.fill(bytes)
+        }
+    }
+
+    /// Starts a server whose first answer to a write has no check value, so the first error has a code of its own.
+    fn start_without_check() -> (Arc<Server>, Client) {
+        start_with(|request, write| {
+            let reply = Reply::json(request, SAVED);
+            if write == 1 { reply.without(CHECK) } else { reply }
+        })
+    }
+
+    /// Fails when the error is not the one of the first try.
+    fn assert_first_error(error: &Error, way: &str) {
+        assert_eq!(error.kind(), Kind::UnknownOutcome, "{way}: {error}");
+        assert_eq!(error.code(), Some("request_check_failed"), "{way}: {error}");
+        assert!(!error.to_string().contains("nothing was"), "{way}: {error}");
+    }
+
+    #[test]
+    fn a_repetition_without_a_random_number_ends_with_the_first_error() {
+        // A write uses random numbers for the check of the question, the key, the check of the first try, the wait,
+        // the check of the second question, and the check of the repetition.
+        for (at, way, requests) in [
+            (4, "the wait", (2, 2)),
+            (5, "the second question", (1, 1)),
+            (6, "the repetition", (2, 1)),
+        ] {
+            let (server, mut db) = start_without_check();
+            let random: &FailsOnce =
+                Box::leak(Box::new(FailsOnce { uses: AtomicUsize::new(0), at }));
+            Arc::get_mut(&mut db.transport).unwrap().replace_random(random);
+            let result = write(&db);
+            assert_eq!(counts(&server), requests, "{way}");
+            if at == 4 {
+                // The wait needs no good random number.
+                assert!(result.is_ok(), "{way}");
+                assert_eq!(random.uses.load(Ordering::SeqCst), 6, "{way}");
+            } else {
+                assert_first_error(&result.unwrap_err(), way);
+                assert_eq!(random.uses.load(Ordering::SeqCst), at, "nothing comes after {way}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_repetition_without_a_connection_ends_with_the_first_error() {
+        // The first connection is for the first try, and the second one for the second question.
+        type Break = fn(&Server);
+        let ways: [(&str, Break, usize); 2] = [
+            ("the connection", |server| server.refuse_after(2), 2),
+            ("the handshake", |server| server.break_handshakes_after(2), 3),
+        ];
+        for (way, break_it, connections) in ways {
+            let (server, db) = start_without_check();
+            break_it(&server);
+            assert_first_error(&write(&db).unwrap_err(), way);
+            assert_eq!(counts(&server), (2, 1), "{way}");
+            assert_eq!(server.connections(), connections, "{way}");
+            assert_eq!(server.handshakes().len(), 2, "{way}");
         }
     }
 
