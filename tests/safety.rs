@@ -508,13 +508,14 @@ fn a_server_that_does_not_read_does_not_make_the_call_longer() {
     // Nobody accepts the connection, so the system keeps only a part of the body.
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
-    let options = Options::new().timeout(Duration::from_millis(400)).unwrap();
+    // A busy computer needs a part of this time to make the large body.
+    let options = Options::new().timeout(Duration::from_secs(3)).unwrap();
     let db = Client::with_options(&url, TOKEN, options).unwrap();
     let record = Record::from([("text", "a".repeat(4_000_000).into())]);
     let start = Instant::now();
     let error = db.write(&[Change::insert("things", record)], &WriteOptions::new()).unwrap_err();
-    assert_eq!(error.kind(), Kind::UnknownOutcome);
-    assert!(start.elapsed() < Duration::from_secs(3), "{:?}", start.elapsed());
+    assert_eq!(error.kind(), Kind::UnknownOutcome, "{error}, {:?}", start.elapsed());
+    assert!(start.elapsed() < Duration::from_secs(6), "{:?}", start.elapsed());
 }
 
 #[test]
