@@ -45,7 +45,11 @@ cd tests/conformance && shasum -a 256 README.md VERSION *.json > SHA256SUMS
 [setup.json](setup.json) is the start of each file: `options` for `lobster serve`, the `changes` that a token
 with the role `admin` writes, and `tokens` with their roles. A file can add its own `options`. A file with
 `other` needs a second server: its database gets these changes too, and **each case must give the same answer
-on both**. That shows that hidden data changes nothing.
+on both**. That shows that hidden data changes nothing. Do not compare `Date`, `Lobster-Request-Id` and the `version` of
+`/v1/schema`: for a token with a role of the database, each server has another version.
+
+The server needs `--memory 512` or more, or a computer or container with 732 MiB. With less, its largest request is smaller, and the
+case "the limits for a client" fails.
 
 ## A case
 

@@ -13,8 +13,9 @@ use crate::conn::{Conn, Connector, Lease, Pool};
 use crate::error::{Error, Kind};
 use crate::files;
 use crate::http::{Broken, Head, RequestHead};
-use crate::json;
+use crate::json::{self, Body};
 use crate::options::Options;
+use crate::scan::{Clock, Excess};
 
 const MAX_ERROR_BODY: usize = 64 << 10;
 const MAX_ATTEMPTS: u32 = 3;
@@ -56,7 +57,7 @@ pub(crate) struct Call<'a> {
 /// A complete answer. It holds its connection until the caller has accepted the body.
 pub(crate) struct Answer<'a> {
     pub head: Head,
-    pub body: Vec<u8>,
+    pub body: Body,
     pub request_id: Option<String>,
     /// Give it back after the body was accepted. Its drop closes the connection.
     pub lease: Lease<'a>,
@@ -92,6 +93,8 @@ enum Problem {
     Late,
     /// The client refuses the answer for this reason.
     Refused(&'static str),
+    /// The body has more than this many bytes.
+    TooLarge(usize),
 }
 
 impl From<Broken> for Problem {
@@ -118,8 +121,7 @@ impl Transport {
 
     /// Sends a call, and sends a read again after a failure that can go away. One limit holds for all of it.
     pub fn send(&self, call: &Call<'_>) -> Result<Answer<'_>, Error> {
-        let start = Instant::now();
-        let end = start.checked_add(call.limit.min(MAX_LIMIT)).unwrap_or(start);
+        let end = end_after(call.limit);
         let mut had_wrong_answer = false;
         let mut attempt = 1;
         loop {
@@ -147,10 +149,15 @@ impl Transport {
 
     /// Many clients of one busy server must not come back at the same moment.
     fn random_delay(&self, attempt: u32) -> Duration {
+        self.random_part(FIRST_DELAY * (1 << attempt))
+    }
+
+    /// Returns a random time from 0 to `most`.
+    pub fn random_part(&self, most: Duration) -> Duration {
         let mut bytes = [0; 2];
         // Without a random number, the delay is only less good.
         let _ = self.provider.secure_random.fill(&mut bytes);
-        FIRST_DELAY * (1 << attempt) * u32::from(u16::from_le_bytes(bytes)) / u32::from(u16::MAX)
+        most * u32::from(u16::from_le_bytes(bytes)) / u32::from(u16::MAX)
     }
 
     /// Makes the value that only the answer to this request has.
@@ -203,6 +210,9 @@ impl Transport {
         if is_sent && !head.is_last() && !conn.has_extra() {
             lease.conn = Some(conn);
         }
+        let is_replayed = head.only("lobster-replayed") == Some("yes");
+        // The work on the answer has only the time that is left.
+        let body = Body { bytes: body, clock: Clock::until(end), is_replayed };
         let answer = Answer { head, body, request_id, lease };
         if answer.head.status == 200 { Ok(answer) } else { Err(refused(call, answer)) }
     }
@@ -239,6 +249,10 @@ impl Transport {
         let (kind, reason, again) = match problem {
             Problem::WrongCheck => {
                 return Failure { error: Error::wrong_check(call.op), again: Again::Once };
+            }
+            Problem::TooLarge(limit) => {
+                let error = Error::too_large(call.op, Excess { what: "bytes", limit });
+                return Failure { error, again: Again::Never };
             }
             Problem::Late => (Kind::Connection, "an answer to another request came", Again::Once),
             Problem::Refused(reason) => (Kind::Protocol, reason, Again::Never),
@@ -317,7 +331,10 @@ fn receive(
     };
     // An error with a wrong frame is no better than another answer with one.
     let length = head.length.ok_or(Problem::Refused("the answer has no length"))?;
-    let body = conn.read_body(length, max)?;
+    let body = conn.read_body(length, max).map_err(|broken| match broken {
+        Broken::TooLarge => Problem::TooLarge(max),
+        broken => broken.into(),
+    })?;
     Ok((head, body, request_id))
 }
 
@@ -328,11 +345,19 @@ fn read_request_id(head: &Head) -> Option<String> {
     head.only("lobster-request-id").filter(is_id).map(str::to_owned)
 }
 
+pub(crate) fn end_after(limit: Duration) -> Instant {
+    let start = Instant::now();
+    start.checked_add(limit.min(MAX_LIMIT)).unwrap_or(start)
+}
+
 /// Makes the error for a status from 400 on.
 fn refused(call: &Call<'_>, answer: Answer<'_>) -> Failure {
     let status = answer.head.status;
     let finish = |error: Error| error.with_status(status, answer.request_id.clone());
-    if json::has_repeated_name(&answer.body) {
+    let mut error =
+        finish(Error::new(kind_of(status), call.op, "the answer has no valid error of the API"));
+    error.add_details(&answer.body);
+    if json::wrong_names(&answer.body).is_some() || answer.body.clock.is_over() {
         // Its meaning is not clear, so it does not tell that a write saved nothing.
         let error = finish(Error::wrong_answer(call.op, &answer.body));
         return Failure {
@@ -340,9 +365,9 @@ fn refused(call: &Call<'_>, answer: Answer<'_>) -> Failure {
             again: Again::Never,
         };
     }
-    let mut error =
-        finish(Error::new(kind_of(status), call.op, "the answer has no valid error of the API"));
-    error.add_details(&answer.body);
+    if status == 409 && error.code() == Some("record_changed") {
+        error = error.record_changed();
+    }
     // Only an answer with a code tells that a write saved nothing.
     let (has_code, is_running) = (error.code().is_some(), error.code() == Some("in_progress"));
     let saved_nothing = has_code && !is_running && matches!(status, 400..=499 | 503 | 507);

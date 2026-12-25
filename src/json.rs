@@ -1,17 +1,15 @@
 //! Reads the JSON of an answer without a loss and with limits, and writes the JSON of a request.
 //!
-//! `serde_json` checks the syntax. This module keeps each value as its text, because the type of a value
-//! is in another place of the answer, and a number must not become an `f64` on the way.
+//! `serde_json` checks the syntax. This module keeps each value as its text, because the type of a value is in
+//! another place of the answer, and a number must not become an `f64` on the way.
 
 use std::borrow::Cow;
 use std::collections::HashSet;
-use std::fmt;
 
-use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
-use serde_json::value::RawValue;
+use crate::scan::{self, Clock, Names, Walker};
 
-/// An answer has the values of a request inside its own lists and objects.
-const MAX_ANSWER_DEPTH: usize = 128;
+/// The server can store a value with 125 levels, and an answer has it inside its own lists and objects.
+const MAX_ANSWER_DEPTH: usize = 131;
 
 /// The names that the client reads in an answer.
 const API_NAMES: [&str; 40] = [
@@ -57,17 +55,103 @@ const API_NAMES: [&str; 40] = [
     "undoes",
 ];
 
-/// The members of an object of the API that the client knows, each with its JSON text.
-pub(crate) struct Object<'a>(Vec<(&'static str, &'a str)>);
+/// The body of an answer.
+pub(crate) struct Body {
+    pub bytes: Vec<u8>,
+    /// Ends with the call.
+    pub clock: Clock,
+    /// Tells that this is the stored answer to an earlier request.
+    pub is_replayed: bool,
+}
+
+/// The JSON text of one value. `serde_json` has accepted it, alone or as a part of an answer.
+#[derive(Clone, Copy)]
+pub(crate) struct Raw<'a> {
+    pub text: &'a str,
+    clock: &'a Clock,
+}
+
+impl<'a> Raw<'a> {
+    pub fn new(text: &'a str, clock: &'a Clock) -> Self {
+        Raw { text, clock }
+    }
+
+    /// Two programs can read a name that is there twice in different ways, so a check of one says nothing about
+    /// what the other one saves. It returns nothing when the time is over.
+    pub fn check_names(self) -> Option<Names> {
+        Walker::new(self.text, self.clock).check_names()
+    }
+
+    pub fn has_good_names(self) -> bool {
+        self.check_names() == Some(Names::Good)
+    }
+
+    /// Notes that the answer around this value goes over a limit.
+    pub fn exceed(self, what: &'static str, limit: usize) {
+        self.clock.exceed(what, limit);
+    }
+
+    /// Returns nothing for a value that is not a text.
+    pub fn read_text(self) -> Option<Cow<'a, str>> {
+        let mut walker = Walker::new(self.text, self.clock);
+        walker.space()?;
+        scan::decode(walker.string()?, self.clock)
+    }
+
+    /// Gives each member of an object to `visit`. It returns false when `visit` does, and for another value.
+    pub fn members(self, mut visit: impl FnMut(Cow<'a, str>, Raw<'a>) -> bool) -> bool {
+        self.each(b'{', b'}', |walker| {
+            let name = scan::decode(walker.string()?, self.clock)?;
+            walker.space()?;
+            walker.expect(b':')?;
+            walker.space()?;
+            visit(name, Raw { text: walker.value()?, ..self }).then_some(())
+        })
+        .is_some()
+    }
+
+    /// Gives each item of an array to `visit`, as [`Raw::members`] does.
+    pub fn items(self, mut visit: impl FnMut(Raw<'a>) -> bool) -> bool {
+        self.each(b'[', b']', |walker| visit(Raw { text: walker.value()?, ..self }).then_some(()))
+            .is_some()
+    }
+
+    /// Goes through a list between two brackets. `read` reads one part of it.
+    fn each(
+        self,
+        open: u8,
+        close: u8,
+        mut read: impl FnMut(&mut Walker<'a>) -> Option<()>,
+    ) -> Option<()> {
+        let mut walker = Walker::new(self.text, self.clock);
+        walker.space()?;
+        walker.expect(open)?;
+        walker.space()?;
+        if walker.here()? == close {
+            return Some(());
+        }
+        loop {
+            read(&mut walker)?;
+            walker.space()?;
+            match walker.byte()? {
+                b',' => walker.space()?,
+                byte => return (byte == close).then_some(()),
+            }
+        }
+    }
+}
+
+/// The members of an object of the API that the client knows.
+pub(crate) struct Object<'a>(Vec<(&'static str, Raw<'a>)>);
 
 impl<'a> Object<'a> {
     /// Returns nothing for a member that is missing or null.
-    pub fn get(&self, name: &str) -> Option<&'a str> {
+    pub fn get(&self, name: &str) -> Option<Raw<'a>> {
         self.0
             .iter()
             .find(|(known, _)| *known == name)
             .map(|(_, raw)| *raw)
-            .filter(|raw| *raw != "null")
+            .filter(|raw| raw.text != "null")
     }
 
     /// Reads a member that the server can leave out, with one of the functions below. A missing member gives
@@ -82,27 +166,27 @@ impl<'a> Object<'a> {
 
     /// Returns nothing for a member that is missing or has another type.
     pub fn text(&self, name: &str) -> Option<String> {
-        read_text(self.get(name)?).map(Cow::into_owned)
+        self.get(name)?.read_text().map(Cow::into_owned)
     }
 
     /// Returns nothing for a member that is missing, negative or not an integer.
     pub fn count(&self, name: &str) -> Option<i64> {
-        self.get(name)?.parse().ok().filter(|number| *number >= 0)
+        self.get(name)?.text.parse().ok().filter(|number| *number >= 0)
     }
 
     /// Returns nothing for a member that is missing or has another type.
     pub fn flag(&self, name: &str) -> Option<bool> {
-        self.get(name)?.parse().ok()
+        self.get(name)?.text.parse().ok()
     }
 }
 
 /// Reads the body of an answer, as [`read_object`] does.
-pub(crate) fn read_answer<'a>(body: &'a [u8], open: &[&str]) -> Option<Object<'a>> {
-    let text = std::str::from_utf8(body).ok()?;
-    if !is_shallow(text, MAX_ANSWER_DEPTH) {
+pub(crate) fn read_answer<'a>(body: &'a Body, open: &[&str]) -> Option<Object<'a>> {
+    let text = std::str::from_utf8(&body.bytes).ok()?;
+    if !scan::is_json(text, MAX_ANSWER_DEPTH, &body.clock) {
         return None;
     }
-    read_object(text, open)
+    read_object(Raw::new(text, &body.clock), open)
 }
 
 /// Reads an object of the API. A name that is there twice at any level, or a known name in another form
@@ -110,27 +194,29 @@ pub(crate) fn read_answer<'a>(body: &'a [u8], open: &[&str]) -> Option<Object<'a
 ///
 /// `open` has the members with values of records. The caller checks these with their types, because a
 /// JSON value of a user can have a name twice.
-pub(crate) fn read_object<'a>(raw: &'a str, open: &[&str]) -> Option<Object<'a>> {
+pub(crate) fn read_object<'a>(raw: Raw<'a>, open: &[&str]) -> Option<Object<'a>> {
     let mut found = Vec::new();
     let mut seen = HashSet::new();
-    let is_valid = members(raw, |name, value| {
+    let is_valid = raw.members(|name, value| {
         let known = API_NAMES.iter().find(|known| **known == name);
         if let Some(known) = known {
             found.push((*known, value));
         }
         let is_right = known.is_some() || !is_other_form(&name);
-        let is_checked = open.contains(&&*name) || has_unique_names(value);
+        let is_checked = open.contains(&&*name) || value.has_good_names();
         is_right && is_checked && seen.insert(name)
     });
     is_valid.then_some(Object(found))
 }
 
-/// Finds the reason for an answer that the client refused already. It also looks into the JSON values of
-/// a user, so it is not a check of a good answer.
-pub(crate) fn has_repeated_name(body: &[u8]) -> bool {
-    std::str::from_utf8(body).is_ok_and(|text| {
-        is_shallow(text, MAX_ANSWER_DEPTH) && is_valid(text) && !has_unique_names(text)
-    })
+/// Finds a problem with the names in an answer that the client refused already. It also looks into the JSON
+/// values of a user, so it is not a check of a good answer.
+pub(crate) fn wrong_names(body: &Body) -> Option<Names> {
+    let text = std::str::from_utf8(&body.bytes).ok()?;
+    if !scan::is_json(text, MAX_ANSWER_DEPTH, &body.clock) {
+        return None;
+    }
+    Raw::new(text, &body.clock).check_names().filter(|names| *names != Names::Good)
 }
 
 /// Finds a known name with other letters. Two steps also find letters such as U+017F, which is an "s".
@@ -143,26 +229,14 @@ fn is_other_form(name: &str) -> bool {
     API_NAMES.contains(&folded.as_str())
 }
 
-/// Gives each member of an object to `visit`. It returns false when `visit` does, and for other JSON.
-pub(crate) fn members<'a>(raw: &'a str, visit: impl FnMut(Cow<'a, str>, &'a str) -> bool) -> bool {
-    let mut reader = serde_json::Deserializer::from_str(raw);
-    reader.deserialize_map(Members(visit)).is_ok() && reader.end().is_ok()
-}
-
-/// Gives each item of an array to `visit`, as [`members`] does.
-pub(crate) fn items<'a>(raw: &'a str, visit: impl FnMut(&'a str) -> bool) -> bool {
-    let mut reader = serde_json::Deserializer::from_str(raw);
-    reader.deserialize_seq(Items(visit)).is_ok() && reader.end().is_ok()
-}
-
 /// Reads an array with at most `max` items. A missing array is an error.
 pub(crate) fn list<'a, T>(
-    raw: Option<&'a str>,
+    raw: Option<Raw<'a>>,
     max: usize,
-    mut read: impl FnMut(&'a str) -> Option<T>,
+    mut read: impl FnMut(Raw<'a>) -> Option<T>,
 ) -> Option<Vec<T>> {
     let mut all = Vec::new();
-    let is_valid = items(raw?, |raw| {
+    let is_valid = raw?.items(|raw| {
         if all.len() == max {
             return false;
         }
@@ -171,116 +245,28 @@ pub(crate) fn list<'a, T>(
     is_valid.then_some(all)
 }
 
-pub(crate) fn read_text(raw: &str) -> Option<Cow<'_, str>> {
-    let mut reader = serde_json::Deserializer::from_str(raw);
-    let text = Text.deserialize(&mut reader).ok()?;
-    reader.end().ok()?;
-    Some(text)
-}
-
-struct Members<F>(F);
-
-impl<'de, F: FnMut(Cow<'de, str>, &'de str) -> bool> Visitor<'de> for Members<F> {
-    type Value = ();
-
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("an object")
-    }
-
-    fn visit_map<A: MapAccess<'de>>(mut self, mut map: A) -> Result<(), A::Error> {
-        while let Some(name) = map.next_key_seed(Text)? {
-            let value: &'de RawValue = map.next_value()?;
-            if !(self.0)(name, value.get()) {
-                return Err(de::Error::custom("refused"));
-            }
+/// Is [`list`] with a limit of this client. An answer that goes over it gets an error of its own, which names
+/// `what`.
+pub(crate) fn limited_list<'a, T>(
+    raw: Option<Raw<'a>>,
+    max: usize,
+    what: &'static str,
+    mut read: impl FnMut(Raw<'a>) -> Option<T>,
+) -> Option<Vec<T>> {
+    let mut count = 0;
+    list(raw, usize::MAX, |raw| {
+        if count == max {
+            raw.exceed(what, max);
+            return None;
         }
-        Ok(())
-    }
+        count += 1;
+        read(raw)
+    })
 }
 
-struct Items<F>(F);
-
-impl<'de, F: FnMut(&'de str) -> bool> Visitor<'de> for Items<F> {
-    type Value = ();
-
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("an array")
-    }
-
-    fn visit_seq<A: SeqAccess<'de>>(mut self, mut seq: A) -> Result<(), A::Error> {
-        while let Some(value) = seq.next_element::<&'de RawValue>()? {
-            if !(self.0)(value.get()) {
-                return Err(de::Error::custom("refused"));
-            }
-        }
-        Ok(())
-    }
-}
-
-/// Reads a text without a copy when it has no escape.
-struct Text;
-
-impl<'de> DeserializeSeed<'de> for Text {
-    type Value = Cow<'de, str>;
-
-    fn deserialize<D: Deserializer<'de>>(self, reader: D) -> Result<Self::Value, D::Error> {
-        reader.deserialize_str(self)
-    }
-}
-
-impl<'de> Visitor<'de> for Text {
-    type Value = Cow<'de, str>;
-
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("a text")
-    }
-
-    fn visit_borrowed_str<E>(self, text: &'de str) -> Result<Self::Value, E> {
-        Ok(Cow::Borrowed(text))
-    }
-
-    fn visit_str<E>(self, text: &str) -> Result<Self::Value, E> {
-        Ok(Cow::Owned(text.to_owned()))
-    }
-}
-
-/// Returns false for JSON with too many levels. It runs before each parser.
-pub(crate) fn is_shallow(text: &str, max: usize) -> bool {
-    let (mut depth, mut is_in_text, mut is_escaped) = (0_usize, false, false);
-    for c in text.bytes() {
-        match c {
-            _ if is_escaped => is_escaped = false,
-            b'\\' if is_in_text => is_escaped = true,
-            b'"' => is_in_text = !is_in_text,
-            _ if is_in_text => {}
-            b'{' | b'[' => {
-                depth += 1;
-                if depth > max {
-                    return false;
-                }
-            }
-            b'}' | b']' => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-    }
-    true
-}
-
-/// Is for JSON that is valid and not deep. Two programs can read a name that is there twice in different
-/// ways, so a check of one says nothing about what the other one saves.
-pub(crate) fn has_unique_names(raw: &str) -> bool {
-    match raw.trim_start().bytes().next() {
-        Some(b'{') => {
-            let mut seen = HashSet::new();
-            members(raw, |name, value| seen.insert(name) && has_unique_names(value))
-        }
-        Some(b'[') => items(raw, has_unique_names),
-        _ => true,
-    }
-}
-
-pub(crate) fn is_valid(text: &str) -> bool {
-    serde_json::from_str::<de::IgnoredAny>(text).is_ok()
+/// Tells if a text of the caller is JSON with at most `max` levels.
+pub(crate) fn is_valid(text: &str, max: usize) -> bool {
+    scan::is_json(text, max, &Clock::unlimited())
 }
 
 /// Writes a text with its quotes.
@@ -342,4 +328,60 @@ pub(crate) fn write_list<T, E>(
     }
     out.push(']');
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use super::*;
+
+    fn body(text: String, clock: Clock) -> Body {
+        Body { bytes: text.into_bytes(), clock, is_replayed: false }
+    }
+
+    /// A value with 130 levels around one long text.
+    fn deep() -> String {
+        let (open, close) = ("[".repeat(130), "]".repeat(130));
+        format!("{{\"new\":{open}\"{}\"{close}}}", "a".repeat(1 << 20))
+    }
+
+    #[test]
+    fn the_work_does_not_grow_with_the_levels() {
+        let body = body(deep(), Clock::unlimited());
+        assert!(read_answer(&body, &[]).is_some());
+        assert_eq!(wrong_names(&body), None);
+        let (spent, size) = (body.clock.spent.get(), body.bytes.len());
+        assert!(spent < 10 * size, "{spent} bytes of work for an answer of {size}");
+    }
+
+    #[test]
+    fn an_answer_is_one_object_in_utf_8() {
+        let is_read = |bytes: &[u8]| {
+            let clock = Clock::unlimited();
+            read_answer(&Body { bytes: bytes.to_vec(), clock, is_replayed: false }, &[]).is_some()
+        };
+        assert!(is_read(b" {\"a\":\"\xc3\xa9\"}\n"));
+        for wrong in [
+            // A byte that no text has, a text in more bytes than it needs, and one half of a character.
+            &b"{\"a\":\"\xff\"}"[..],
+            b"{\"a\":\"\xc0\xaf\"}",
+            b"{\"a\":\"\xed\xa0\x80\"}",
+            b"{\"a\":\"\xc3\"}",
+            b"\xef\xbb\xbf{}",
+            b"{}x",
+            b"{}\0",
+            b"[]",
+            b"",
+        ] {
+            assert!(!is_read(wrong), "{wrong:?}");
+        }
+    }
+
+    #[test]
+    fn a_reader_stops_when_the_time_is_over() {
+        let body = body(deep(), Clock::until(Instant::now()));
+        assert!(read_answer(&body, &[]).is_none() && body.clock.is_over());
+        assert_eq!(wrong_names(&body), None, "nobody knows that");
+    }
 }

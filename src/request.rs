@@ -4,7 +4,8 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::error::Error;
-use crate::json::{self, ObjectWriter};
+use crate::json::{self, ObjectWriter, Raw};
+use crate::scan::Clock;
 use crate::value::{MAX_REQUEST_DEPTH, Record, Value, is_plain};
 use crate::{Decimal, HistoryRequest};
 
@@ -221,6 +222,8 @@ impl fmt::Debug for Param {
 pub struct Change {
     op: String,
     args: Record,
+    /// A write gives this error, so that a chain of calls needs no `?`.
+    wrong: Option<&'static str>,
 }
 
 impl Change {
@@ -229,7 +232,8 @@ impl Change {
         Self::operation("insert", [("collection", collection.into()), ("record", record.into())])
     }
 
-    /// Changes the given fields of a record.
+    /// Changes the given fields of a record. It replaces their values, whatever they are now, unless you add
+    /// [`Change::expected`]. [`Client::edit`](crate::Client::edit) does both steps for you.
     pub fn update(collection: &str, id: i64, record: Record) -> Self {
         let args =
             [("collection", collection.into()), ("id", id.into()), ("record", record.into())];
@@ -241,6 +245,29 @@ impl Change {
         Self::operation("delete", [("collection", collection.into()), ("id", id.into())])
     }
 
+    /// Saves an update or a delete only when the record still has these values. Otherwise the write saves
+    /// nothing, and the error is [`Kind::RecordChanged`](crate::Kind::RecordChanged).
+    ///
+    /// Give values that you read before, of at least one field. With an empty record, the write is an error and
+    /// nothing is sent. [`Value::Null`] for a field means that the field was empty.
+    ///
+    /// The server compares only these fields, and it refuses a computed field, and fields with the type `file` or
+    /// `json`. Do not send the same change again after `RecordChanged`: read the record again first.
+    ///
+    /// ```
+    /// use lobsterdb::{Change, Record};
+    ///
+    /// let pay = Change::update("bills", 7, Record::from([("status", "paid".into())]))
+    ///     .expected(Record::from([("status", "sent".into())]));
+    /// ```
+    pub fn expected(mut self, values: Record) -> Self {
+        if !matches!(self.op.as_str(), "update" | "delete") {
+            self.wrong = Some("only an update or a delete can have expected values");
+        }
+        self.args.insert("expected", values);
+        self
+    }
+
     /// Takes back an earlier change.
     pub fn undo(change: i64) -> Self {
         Self::operation("undo", [("change", change.into())])
@@ -248,10 +275,13 @@ impl Change {
 
     /// Is any other operation of the server, such as `create_collection`, with its members.
     pub fn operation(op: impl Into<String>, args: impl Into<Record>) -> Self {
-        Change { op: op.into(), args: args.into() }
+        Change { op: op.into(), args: args.into(), wrong: None }
     }
 
     fn write(&self, out: &mut String) -> Result<(), Error> {
+        if let Some(reason) = self.wrong {
+            return Err(Error::refuse(reason));
+        }
         if self.op.is_empty() {
             return Err(Error::refuse("it has no operation"));
         }
@@ -260,6 +290,11 @@ impl Change {
         for (name, value) in &self.args {
             if name == "op" {
                 return Err(Error::refuse("a member cannot have the name op"));
+            }
+            if name == "expected" && !has_fields(value) {
+                return Err(Error::refuse(
+                    "`expected` must be an object with at least one field, nothing was sent",
+                ));
             }
             let number = match (name.as_str(), value) {
                 ("id" | "change", _) => Some(value),
@@ -278,6 +313,23 @@ impl Change {
     }
 }
 
+/// Tells if a value is an object with at least one member. The value of the member can be null.
+fn has_fields(value: &Value) -> bool {
+    match value {
+        Value::Record(fields) => !fields.is_empty(),
+        Value::Json(json) => {
+            let clock = Clock::unlimited();
+            let mut has_member = false;
+            Raw::new(json.as_str(), &clock).members(|_, _| {
+                has_member = true;
+                true
+            });
+            has_member
+        }
+        _ => false,
+    }
+}
+
 /// Tells if a value cannot be the number of a record or a change, because it is 0 or starts with a zero or a
 /// sign. It looks at the JSON, so a text, a [`Decimal`] and a [`Json`](crate::Json) have the same rule as an
 /// integer.
@@ -287,7 +339,8 @@ fn is_wrong_number(value: &Value) -> bool {
     if value.write(&mut raw, 0).is_err() {
         return false;
     }
-    let text = json::read_text(&raw);
+    let clock = Clock::unlimited();
+    let text = Raw::new(&raw, &clock).read_text();
     text.as_deref().unwrap_or(raw.trim()).starts_with(['0', '+', '-'])
 }
 
@@ -379,7 +432,7 @@ fn check_size(body: String) -> Result<String, Error> {
     if body.len() > MAX_REQUEST {
         return Err(Error::refuse("a request can have at most 4 MiB"));
     }
-    if !json::is_shallow(&body, MAX_REQUEST_DEPTH) {
+    if !json::is_valid(&body, MAX_REQUEST_DEPTH) {
         return Err(Error::refuse("a value has too many levels"));
     }
     Ok(body)

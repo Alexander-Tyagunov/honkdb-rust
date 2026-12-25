@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use common::{EMPTY_QUERY, Reply, SAVED, Server, TOKEN};
 use lobsterdb::{
-    Change, Date, Decimal, Error, FilePlace, HistoryRequest, Kind, NewFile, Query, Record, Value,
-    WriteOptions,
+    Change, Date, Decimal, Error, FilePlace, HistoryRequest, Json, Kind, NewFile, Query, Record,
+    Value, WriteOptions,
 };
 
 /// Makes the answer to a query with one row.
@@ -180,9 +180,137 @@ fn a_result_of_another_form_is_refused() {
         let error = Server::with_json(text).client().query(&Query::new("things")).unwrap_err();
         assert_eq!(error.kind(), Kind::Protocol, "{to}");
     }
-    let deep = row("\"json\"", &format!("{}{}", "[".repeat(200), "]".repeat(200)));
-    let error = Server::with_json(deep).client().query(&Query::new("things")).unwrap_err();
-    assert_eq!(error.kind(), Kind::Protocol);
+}
+
+#[test]
+fn an_answer_can_have_131_levels() {
+    // The values of a row are in 3 levels of the answer, and an unknown member is in 1.
+    let lists = |count: usize| "[".repeat(count) + &"]".repeat(count);
+    let objects = |count: usize| "{\"a\":".repeat(count) + "1" + &"}".repeat(count);
+    let check = move || {
+        for make in [&lists as &dyn Fn(usize) -> String, &objects] {
+            for kind in ["json", "a type of later"] {
+                let value = make(128);
+                let Value::Json(json) = read(kind, &value).unwrap() else { panic!("no JSON") };
+                assert_eq!(json.as_str(), value);
+                assert_eq!(read(kind, &make(129)).unwrap_err().kind(), Kind::Protocol);
+            }
+            let write = |levels: usize| {
+                let text = SAVED.replacen('{', &format!("{{\"new\":{},", make(levels)), 1);
+                Server::with_json(text).client().write(&insert(), &WriteOptions::new())
+            };
+            assert_eq!(write(130).unwrap().change, Some(7));
+            assert_eq!(write(131).unwrap_err().kind(), Kind::UnknownOutcome);
+            // Many more levels must not end the program.
+            assert_eq!(write(1_000_000).unwrap_err().kind(), Kind::UnknownOutcome);
+        }
+    };
+    // This is the usual stack of a thread. A main thread often has more.
+    std::thread::Builder::new().stack_size(2 << 20).spawn(check).unwrap().join().unwrap();
+}
+
+const FEWER: &str = "Ask for fewer rows, fields or entries.";
+
+/// Checks the complete text, so that nothing of the answer can be in it.
+fn check_too_large(error: &Error, start: &str, what: &str, limit: &str, end: &str) {
+    assert_eq!(error.code(), Some("answer_too_large"), "{what}: {error}");
+    let text = format!(
+        "lobsterdb: {start}, code answer_too_large: the answer has too many {what} for this client (limit {limit}){}{end}",
+        if end.is_empty() { "" } else { ". " }
+    );
+    assert_eq!(error.to_string(), text);
+}
+
+#[test]
+fn a_result_over_a_limit_of_the_client_has_its_own_code() {
+    let send = |columns: usize, rows: usize| {
+        let (names, types) = (vec!["\"c\""; columns].join(","), vec!["\"int\""; columns].join(","));
+        let text = format!(
+            r#"{{"columns":[{names}],"types":[{types}],"rows":[],"stats":{{"rows":{rows},"truncated":false}}}}"#
+        );
+        let server = Server::with_json(text);
+        let error = server.client().query(&Query::new("things")).unwrap_err();
+        assert_eq!(error.kind(), Kind::Protocol);
+        assert_eq!(server.requests().len(), 1, "the call is not repeated");
+        error
+    };
+    for (columns, rows, what, limit) in [
+        (1, 100_001, "rows", "100,000"),
+        (41, 100_000, "values", "4,000,000"),
+        (10_001, 1, "columns", "10,000"),
+    ] {
+        check_too_large(&send(columns, rows), "protocol: query", what, limit, FEWER);
+    }
+    // These are at the limits. The answer is wrong only because its rows are missing.
+    for (columns, rows) in [(1, 100_000), (40, 100_000), (10_000, 1)] {
+        assert_eq!(send(columns, rows).code(), None, "{columns} {rows}");
+    }
+
+    // The server has its own limit, and its code stays as it is.
+    let server = Server::start(|request| Reply::error(request, 422, "result_too_large"));
+    let error = server.client().query(&Query::new("things")).unwrap_err();
+    assert_eq!((error.kind(), error.code()), (Kind::Request, Some("result_too_large")));
+}
+
+#[test]
+fn too_many_entries_or_values_of_records_have_the_same_code() {
+    let entry = r#"{"change":1,"at":"2026-01-31T09:00:00Z","records":1}"#;
+    let history = |count: usize| {
+        let text = format!(r#"{{"changes":[{}],"more":0}}"#, vec![entry; count].join(","));
+        Server::with_json(text).client().history(&HistoryRequest::default())
+    };
+    assert_eq!(history(10_000).unwrap().changes.len(), 10_000);
+    let error = history(10_001).unwrap_err();
+    check_too_large(&error, "protocol: history", "entries", "10,000", FEWER);
+
+    // Each record has 1000 values.
+    let fields: Vec<String> = (0..1000).map(|n| format!("\"f{n}\":1")).collect();
+    let record =
+        format!(r#"{{"collection":"things","before":null,"after":{{{}}}}}"#, fields.join(","));
+    let dry_run = |count: usize| {
+        let records = vec![record.as_str(); count].join(",");
+        let text = format!(r#"{{"dry_run":true,"records":[{records}],"more":0}}"#);
+        Server::with_json(text).client().dry_run(&insert(), &WriteOptions::new())
+    };
+    assert_eq!(dry_run(1000).unwrap().records.len(), 1000);
+    let error = dry_run(1001).unwrap_err();
+    check_too_large(&error, "protocol: dry run", "values", "1,000,000", FEWER);
+}
+
+#[test]
+fn an_answer_with_too_many_bytes_or_levels_has_the_same_code() {
+    const LOOK: &str = "The write can be saved. Look at the data before you send it again.";
+    let levels = format!("{{\"private\":{}{}}}", "[".repeat(131), "]".repeat(131));
+    for (text, what, limit) in
+        [(" ".repeat((17 << 20) + 1), "bytes", "17,825,792"), (levels, "levels", "131")]
+    {
+        let server = Server::with_json(text);
+        let db = server.client();
+        let error = db.query(&Query::new("things")).unwrap_err();
+        assert_eq!(error.kind(), Kind::Protocol);
+        check_too_large(&error, "protocol: query", what, limit, FEWER);
+        let error = db.write(&insert(), &WriteOptions::new()).unwrap_err();
+        assert_eq!(error.kind(), Kind::UnknownOutcome);
+        check_too_large(&error, "unknown outcome: write", what, limit, LOOK);
+        assert_eq!(server.requests().len(), 2, "no call is repeated");
+    }
+
+    let server = Server::start(|request| {
+        Reply::new(request, 200, "application/octet-stream", vec![0; (25 << 20) + 1])
+    });
+    let error = server.client().download_file(&FilePlace::new("things", 1, "scan")).unwrap_err();
+    check_too_large(&error, "protocol: download", "bytes", "26,214,400", "");
+}
+
+#[test]
+fn a_name_that_is_there_twice_is_found_among_many() {
+    let names: String = (0..100_000).map(|n| format!("\"n{n}\":[],")).collect();
+    for (last, code) in [("other", None), ("n0", Some("repeated_name"))] {
+        let text = SAVED.replacen('{', &format!("{{\"new\":{{{names}\"{last}\":1}},"), 1);
+        let result = Server::with_json(text).client().write(&insert(), &WriteOptions::new());
+        assert_eq!(result.as_ref().err().and_then(Error::code), code);
+        assert_eq!(result.is_ok(), code.is_none());
+    }
 }
 
 #[test]
@@ -222,6 +350,29 @@ fn a_name_that_is_there_twice_is_an_error() {
         assert_eq!((error.kind(), error.code()), expected, "{text}");
         assert_eq!(server.requests().len(), 1);
     }
+}
+
+#[test]
+fn a_name_that_is_not_a_text_has_its_own_code() {
+    for member in [r#""\ud800":1"#, r#""new":[{"a\udc00":1,"a\udc00":2}]"#] {
+        let add = |text: &str| text.replacen('{', &format!("{{{member},"), 1);
+        let error =
+            Server::with_json(add(EMPTY_QUERY)).client().query(&Query::new("things")).unwrap_err();
+        assert_eq!(
+            (error.kind(), error.code()),
+            (Kind::Protocol, Some("invalid_text")),
+            "{member}"
+        );
+        let server = Server::with_json(add(SAVED));
+        let error = server.client().write(&insert(), &WriteOptions::new()).unwrap_err();
+        let expected = (Kind::UnknownOutcome, Some("invalid_text"));
+        assert_eq!((error.kind(), error.code()), expected, "{member}");
+        assert_eq!(server.requests().len(), 1);
+    }
+
+    let refused = |text: &str| Json::parse(text).unwrap_err().to_string();
+    assert!(refused(r#"{"\ud800":1}"#).contains("not a valid text"));
+    assert!(refused(r#"{"a":1,"a":2}"#).contains("a name twice"));
 }
 
 #[test]
@@ -288,15 +439,19 @@ const WRONG_IDS: [&str; 9] = [
 #[test]
 fn a_new_record_can_have_no_id() {
     let three = [insert(), insert(), insert()].concat();
-    let write = |ids: &str, defaults: &str| {
+    let write_with = |headers: &'static [&'static str], ids: &str, defaults: &str| {
         let text = format!(
             r#"{{"committed":true,"inserted_ids":["7",{ids},"9223372036854775807"],"change":3,"types":{{"things":{{"on":"link orders"}}}},"defaults":[{defaults}]}}"#
         );
-        let server = Server::with_json(text);
+        let server = Server::start(move |request| {
+            let reply = Reply::json(request, text.clone());
+            headers.iter().fold(reply, |reply, value| reply.with("Lobster-Replayed", value))
+        });
         let result = server.client().write(&three, &WriteOptions::new());
         assert_eq!(server.requests().len(), 1);
         result
     };
+    let write = |ids: &str, defaults: &str| write_with(&["yes"], ids, defaults);
     // The server can leave out the defaults of a new record.
     let last = r#"{"collection":"things","id":"9223372036854775807","record":{"id":"5","on":"6"}}"#;
     let saved = write(r#""0""#, last).unwrap();
@@ -304,6 +459,15 @@ fn a_new_record_can_have_no_id() {
     let [defaults] = saved.defaults.as_slice() else { panic!("there is not one record") };
     assert_eq!(defaults.id, i64::MAX);
     assert_eq!(defaults.record.get("on"), Some(&Value::Int(6)));
+
+    // Only the stored answer to an earlier request can have "0".
+    let others: [&[&str]; 7] =
+        [&[], &["yes", "yes"], &["yes", "no"], &["no"], &["Yes"], &["1"], &[""]];
+    for headers in others {
+        assert!(write_with(headers, r#""8""#, last).is_ok(), "{headers:?}");
+        let error = write_with(headers, r#""0""#, last).unwrap_err();
+        assert_eq!(error.kind(), Kind::UnknownOutcome, "{headers:?}");
+    }
 
     // The answer is wrong, but the write was sent.
     for wrong in WRONG_IDS {

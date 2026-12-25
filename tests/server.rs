@@ -213,16 +213,20 @@ fn a_value_cannot_change_a_query() {
 }
 
 #[test]
-#[ignore = "the server at the commit in COMPATIBILITY.md rounds this number"]
+#[ignore = "needs LOBSTER_BIN"]
 fn a_json_number_keeps_each_digit() {
     let server = RealServer::start("new");
     let db = server.client("admin");
-    let sent = Json::parse(r#"{"a":[1.00000000000000000001,null]}"#).unwrap();
-    let insert = Change::insert("products", Record::from([("more", sent.clone().into())]));
-    db.write(&[products()], &WriteOptions::new()).unwrap();
-    db.write(&[insert], &WriteOptions::new()).unwrap();
+    let text = concat!(
+        "{\"a\":[1.00000000000000000001,null,0.1234567890123456789012345,1.50,-0,1.50e3,1E+2,1e-400,",
+        "18446744073709551615,18446744073709551617,-9223372036854775808,9007199254740993,",
+        "0.9452706955539223,0.19688968915087834,0.30000000000000004]}"
+    );
+    let sent = Json::parse(text).unwrap();
+    let insert = Change::insert("products", Record::from([("more", sent.into())]));
+    db.write(&[products(), insert], &WriteOptions::new()).unwrap();
     let result = db.query(&Query::new("products | select more")).unwrap();
-    assert_eq!(shown(&result.rows[0][0]), sent.as_str());
+    assert_eq!(shown(&result.rows[0][0]), text);
 }
 
 #[test]
@@ -266,6 +270,7 @@ fn the_examples_work() {
         String::from_utf8(output.stdout).unwrap()
     };
     assert!(run("query").lines().count() > 1);
+    assert!(run("edit").contains("saved"));
     assert!(run("write").contains("1 new records"));
     run("files");
     assert_eq!(fs::read_to_string(server.folder.join("bill.txt")).unwrap(), "24.50 EUR\n");

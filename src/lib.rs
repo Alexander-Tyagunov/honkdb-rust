@@ -14,6 +14,8 @@
 //! The client repeats a read after a broken connection or a busy server. It never repeats a write: when the
 //! answer to a write is lost, the error is [`Kind::UnknownOutcome`].
 //!
+//! To change a record, start with [`Client::edit`]: it does not overwrite a change of somebody else.
+//!
 //! It connects only to the given address, uses no proxy, follows no redirect and always checks the
 //! certificate. Plain http works only for this computer.
 //!
@@ -32,12 +34,14 @@ mod address;
 mod answer;
 mod client;
 mod conn;
+mod edit;
 mod error;
 mod files;
 mod http;
 mod json;
 mod options;
 mod request;
+mod scan;
 mod time;
 mod transport;
 mod value;

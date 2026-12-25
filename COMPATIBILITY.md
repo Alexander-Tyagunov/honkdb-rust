@@ -4,46 +4,71 @@
 
 The client uses version 1 of the HTTP API of LobsterDB.
 
-It needs LobsterDB 0.1.0 or later, because the server must return the header `Lobster-Request-Check`. LobsterDB 0.1.0
-is not released yet. Builds from before the release report the version 0.1.0 too, but not all of them return the
-header. So the client does not compare versions: it checks the header of each answer.
+The client needs LobsterDB 0.2.0 or later, which is not released yet. The server must return the header
+`Lobster-Request-Check`. Some test builds with the number 0.1.0 also send the header. So the client does not compare
+versions: it checks the header of each answer.
 
 Without the right header, each call fails with the code `request_check_failed`, and a write has an unknown outcome.
-An old build is not the only possible cause: a proxy can remove the header or mix up answers. No option turns the
+An old server is not the only possible cause: a proxy can remove the header or mix up answers. No option turns the
 check off.
 
-Tested commits of LobsterDB: none yet. The tests have not run yet.
-
-The tests are written for this version of LobsterDB:
+The tests ran with this version of LobsterDB:
 
 | | |
 | --- | --- |
-| Commit | `53f76d83ab85d01c16a49db8d714403e9bb116c5e588160e3fbdf5682c4ffc3b` |
-| SHA-256 of the program for the tests | `48b01141a5dfc5f192bc94d3e83e5b9fb0977408311e7bf2be663444f2faa1b6` |
-| Shared cases of the API | 1.1, from the same commit |
+| Commit | `ce315873711b0bd667dfb547d84c36c5141f3409703c345561d63214a71f82ae` |
+| Version | 0.2.0 |
+| SHA-256 of the program for the tests | `5c08845e0c3a3cc05fe5938e3b059e34ed7da87f61619636e3b0c53509ecc8c1` |
+| Shared cases of the API | 1.4, from the same commit |
 
-`conformance/` has an unchanged copy of these cases and of `openapi.yaml`. `tests/conformance.rs` runs 98 of the 219
-cases. It lists each of the others with the reason, in most cases because the client has no call for the route.
+`conformance/` has an unchanged copy of these cases and of `openapi.yaml`. `tests/conformance.rs` runs 118 of the 315
+cases. It lists each of the others with the reason, in most cases because the client has no call for the route or
+sends no `Idempotency-Key`.
 
-The server at this commit rounds a number with many digits inside a `json` value, so the test
-`a_json_number_keeps_each_digit` does not run.
+### Numbers in a `json` value
 
-### From a later version of the API
+The server keeps the text of each number, with at most 1,000 digits and an exponent from -400 to 400. Some earlier
+builds keep only whole numbers from -2^63 to 2^64 - 1 exactly, and round each other number to a 64-bit float. The test
+`a_json_number_keeps_each_digit` shows what a server does.
 
-These rules for ids come from a later version of the API than the commit above, and the shared cases do not have them:
+### Floats and `edit` with an older server
 
-- In `inserted_ids` of a write, `"0"` means "no id". The server uses it for a write that is repeated with its
-  idempotency key, for a new record that the token can no longer read, and for a record whose values were removed for
-  ever. `WriteResult::inserted_ids` has `None` for it. The other ids keep their places, and the write is saved all the
-  same. This client sends no idempotency key.
+An older server does not read each float exactly. So it can answer `record_changed` although nobody changed the
+record, when a field with the type `float` is in the list of `edit` or in `Change::expected`. Nothing is overwritten
+then, but the change is not saved. The test `the_server_finds_its_own_floats_equal` shows if a server reads floats
+exactly.
+
+### Ids
+
+- In `inserted_ids` of a write, `"0"` means "no id", and `WriteResult::inserted_ids` has `None` for it. The other ids
+  keep their places. The server uses it only when it repeats the answer to a write with an `Idempotency-Key`. The
+  answer then has the header `Lobster-Replayed: yes`. Without this header, or with it twice, `"0"` is wrong here too.
+  This client sends no such key, so an answer with `"0"` normally gives an unknown outcome.
 - In each other place of an answer, `"0"` is not an id, and the answer is wrong. This is also so for a link.
 - An id in an answer has no zero in front, so an answer with `"01"` is wrong.
 - `defaults` can leave out a new record.
 
+A wrong answer to a write that was sent gives an unknown outcome.
+
 A result can have 0 in a column of the type `int`, also when the column has the name `id`.
 
-The client also refuses a wrong id in a `Change` before it sends it. So the shared case "an id with a zero" does not
-run.
+The client refuses the id 0 and an id with a zero in front before it sends them, also in `Param::link` and `FilePlace`.
+Only a `HistoryRequest` can have the id 0, and the server finds nothing for it. So 11 shared cases do not run with a
+server. `OWN_ID` in `tests/conformance.rs` has their names, and a test shows that the client refuses each of them.
+
+The client does not look for an id inside a `Json` object that you pass to `Change::operation` as `record` or
+`expected`. The server checks it.
+
+### Expected values
+
+The client refuses an `expected` without a field, and null in its place, before it sends it. So 7 shared cases do
+not run with a server. `OWN_EXPECTED` in `tests/conformance.rs` has their names, and the same test shows that the
+client refuses each of them.
+
+### Levels
+
+The server can store a `json` value with 125 levels, and an answer has it inside its own lists and objects. The client
+reads an answer with at most 131 levels. A request can have at most 64, which is the limit of the server.
 
 ## Rust
 
@@ -59,17 +84,20 @@ these two crates.
 
 ## Tested
 
-On 2026-12-24, `scripts/check.sh` passed on macOS with an ARM processor, Rust 1.88.0 and the server above. This includes
-the tests with a real server, the shared cases that this client can run, and the examples.
+On 2026-12-25, `scripts/check.sh` passed on macOS 27.3 with an ARM processor, with Rust 1.100.1 and the commit of
+LobsterDB above. This included the tests with a real server, the shared cases that this client can run, and the
+examples.
 
 Not tested:
 
+- A released LobsterDB 0.2.0
 - Rust 1.85
 - Linux and Windows
 
 ## Differences from the Go client
 
-The calls and the rules are the same. These parts differ:
+This part does not cover `edit` and `Change::expected` yet. The other calls and the rules are the same. These
+parts differ:
 
 | | Go | Rust |
 | --- | --- | --- |

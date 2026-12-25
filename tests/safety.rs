@@ -152,6 +152,7 @@ fn a_name_with_two_meanings_does_not_tell_that_nothing_was_saved() {
         (r#""code":"in_progress","code":"not_unique""#, Some("repeated_name")),
         (r#""code":"not_unique","\u0063ode":"in_progress""#, Some("repeated_name")),
         (r#""code":"not_unique","new":{"a":1,"\u0061":2}"#, Some("repeated_name")),
+        (r#""code":"not_unique","new":{"\ud800":1}"#, Some("invalid_text")),
     ] {
         let body = format!("{{\"error\":{{{names}}}}}");
         let server =
@@ -238,7 +239,10 @@ fn an_answer_without_the_right_check_is_not_used() {
                 assert_eq!((error.status(), error.request_id()), (None, None));
                 assert_eq!((error.server_message(), error.server_hint()), (None, None));
                 let text = error.to_string();
-                assert!(text.contains(CHECK) && text.contains("LobsterDB 0.1.0"), "{text}");
+                assert!(
+                    text.contains(CHECK) && text.contains("LobsterDB 0.2.0 or later"),
+                    "{text}"
+                );
                 check_text(&error);
             }
         }
@@ -310,6 +314,18 @@ fn a_malformed_answer_tells_more_than_a_failed_send() {
     let write = db.write(&changes, &WriteOptions::new()).unwrap_err();
     assert_eq!(write.kind(), Kind::UnknownOutcome);
     server.join().unwrap();
+}
+
+#[test]
+fn a_large_answer_with_many_levels_is_read_quickly() {
+    let (open, close) = ("[".repeat(120), "]".repeat(120));
+    let values = "{\"a\":[1,\"b\"]},".repeat(1_100_000);
+    let text = EMPTY_QUERY.replacen('{', &format!("{{\"new\":{open}{values}1{close},"), 1);
+    assert!(text.len() > 14 << 20);
+    let db = Server::with_json(text);
+    // The limit is far more than the client needs, also without optimization on a slow computer.
+    let db = db.client().with_timeout(Duration::from_secs(30)).unwrap();
+    query(&db).unwrap();
 }
 
 #[test]
@@ -427,17 +443,22 @@ fn a_wrong_frame_is_refused() {
 
 #[test]
 fn an_error_with_a_wrong_frame_tells_nothing() {
-    let changes: [fn(&Request, Reply) -> Reply; 4] = [
-        |_, reply| reply.with("Content-Length", "1").with("Content-Length", "1"),
-        |_, reply| reply.with("Transfer-Encoding", "gzip"),
-        |_, reply| reply.with("Content-Length", "70000"),
+    type Case = (fn(&Request, Reply) -> Reply, Option<&'static str>);
+    let changes: [Case; 4] = [
+        (|_, reply| reply.with("Content-Length", "1").with("Content-Length", "1"), None),
+        (|_, reply| reply.with("Transfer-Encoding", "gzip"), None),
+        // This is over the limit of the client for an error.
+        (|_, reply| reply.with("Content-Length", "70000"), Some("answer_too_large")),
         // Without a length, only the end of the connection would end the answer.
-        |request, reply| {
-            let text = String::from_utf8(reply.bytes()).unwrap();
-            Reply::raw(request, text.replacen("Content-Length", "X", 1))
-        },
+        (
+            |request, reply| {
+                let text = String::from_utf8(reply.bytes()).unwrap();
+                Reply::raw(request, text.replacen("Content-Length", "X", 1))
+            },
+            None,
+        ),
     ];
-    for change in changes {
+    for (change, code) in changes {
         let server =
             Server::start(move |request| change(request, Reply::error(request, 409, "not_unique")));
         let db = server.client();
@@ -445,7 +466,7 @@ fn an_error_with_a_wrong_frame_tells_nothing() {
             (query(&db).unwrap_err(), Kind::Protocol),
             (write(&db).unwrap_err(), Kind::UnknownOutcome),
         ] {
-            assert_eq!((error.kind(), error.status(), error.code()), (kind, None, None));
+            assert_eq!((error.kind(), error.status(), error.code()), (kind, None, code));
         }
         assert_eq!((server.requests().len(), server.connections()), (2, 2));
     }

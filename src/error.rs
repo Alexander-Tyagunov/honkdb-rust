@@ -4,13 +4,20 @@ use std::borrow::Cow;
 use std::fmt;
 use std::ops::Range;
 
-use crate::json;
+use crate::json::{self, Body};
+use crate::scan::{Excess, Names};
 
-/// Builds from before the release report 0.1.0 too, so the version of a server does not tell if it has the
-/// header. The client compares only the header.
+/// Some test builds with the number 0.1.0 send the header too, so the client checks the header and not the version.
 const WRONG_CHECK: &str = "the server did not return the header Lobster-Request-Check correctly. This client \
-    needs LobsterDB 0.1.0 or later, not a build from before that release. A proxy or a mixed-up answer can be \
+    needs LobsterDB 0.2.0 or later. A proxy or a mixed-up answer can be \
     the cause too";
+
+/// The code for an answer that goes over a limit of this client. The server has `result_too_large` for its own.
+const TOO_LARGE: &str = "answer_too_large";
+/// How to get a smaller answer, for the calls that can have one.
+const ASK_FOR_FEWER: &str = ". Ask for fewer rows, fields or entries.";
+/// Takes its place after a write was sent.
+const LOOK_FIRST: &str = ". The write can be saved. Look at the data before you send it again.";
 
 /// What a program can do about an [`Error`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -26,6 +33,9 @@ pub enum Kind {
     Auth,
     /// The client or the server refused the input. Nothing was saved.
     Request,
+    /// The record does not have the values from [`Change::expected`](crate::Change::expected) any more.
+    /// Nothing was saved. Read the record again before you decide on a new change.
+    RecordChanged,
     /// The server has no place for the call now.
     Busy,
     /// The server failed.
@@ -45,6 +55,7 @@ impl Kind {
             Kind::Timeout => "timeout",
             Kind::Auth => "auth",
             Kind::Request => "request",
+            Kind::RecordChanged => "record changed",
             Kind::Busy => "busy",
             Kind::Server => "server",
             Kind::Protocol => "protocol",
@@ -112,13 +123,36 @@ impl Error {
         error
     }
 
-    /// The answer to a call is not valid.
-    pub(crate) fn wrong_answer(op: &'static str, body: &[u8]) -> Self {
-        let mut error = Self::protocol(op, "the answer is not one of a LobsterDB server");
-        if json::has_repeated_name(body) {
-            error.0.code = "repeated_name".to_owned();
-            error.0.reason = Cow::Borrowed("a name is there twice in the answer");
+    /// The answer goes over a limit of this client. The text has only the limit, and nothing of the answer.
+    pub(crate) fn too_large(op: &'static str, excess: Excess) -> Self {
+        let Excess { what, limit } = excess;
+        let end =
+            if matches!(op, "query" | "history" | "edit" | "dry run") { ASK_FOR_FEWER } else { "" };
+        let limit = grouped(limit);
+        let reason = format!("the answer has too many {what} for this client (limit {limit}){end}");
+        let mut error = Self::new(Kind::Protocol, op, reason);
+        error.0.code = TOO_LARGE.to_owned();
+        error
+    }
+
+    /// The answer to a call is not valid, or the time was over before the client had read it.
+    pub(crate) fn wrong_answer(op: &'static str, body: &Body) -> Self {
+        // The names have no meaning here: the JSON value of a user can have a name twice.
+        if let Some(excess) = body.clock.excess().filter(|_| !body.clock.is_over()) {
+            return Self::too_large(op, excess);
         }
+        let names = json::wrong_names(body);
+        if body.clock.is_over() {
+            return Self::new(Kind::Timeout, op, "the time was over before the answer was read");
+        }
+        let mut error = Self::protocol(op, "the answer is not one of a LobsterDB server");
+        let (code, reason) = match names {
+            Some(Names::Repeated) => ("repeated_name", "a name is there twice in the answer"),
+            Some(Names::Invalid) => ("invalid_text", "a name in the answer is not a valid text"),
+            Some(Names::Good) | None => return error,
+        };
+        error.0.code = code.to_owned();
+        error.0.reason = Cow::Borrowed(reason);
         error
     }
 
@@ -131,6 +165,10 @@ impl Error {
     /// Makes the error of a write that was sent. It keeps the rest, such as the status.
     pub(crate) fn unknown(mut self) -> Self {
         self.0.kind = Kind::UnknownOutcome;
+        if self.0.code == TOO_LARGE {
+            let reason = self.0.reason.strip_suffix(ASK_FOR_FEWER).unwrap_or(&self.0.reason);
+            self.0.reason = Cow::Owned(format!("{reason}{LOOK_FIRST}"));
+        }
         self
     }
 
@@ -140,8 +178,32 @@ impl Error {
         self
     }
 
+    /// Tells that a call with a write ended before its write. An error of the server says it itself.
+    pub(crate) fn nothing_saved(mut self) -> Self {
+        if self.0.code.is_empty() && matches!(self.0.kind, Kind::Connection | Kind::Timeout) {
+            self.0.reason.to_mut().push_str(", and nothing was saved");
+        }
+        self
+    }
+
+    /// Makes the error for other values than the expected ones. It keeps no text of the server, so it cannot
+    /// have a value.
+    pub(crate) fn record_changed(mut self) -> Self {
+        self.0.kind = Kind::RecordChanged;
+        (self.0.server.message, self.0.server.hint) = (None, None);
+        self
+    }
+
+    /// A query gave no record. The server has the same code for a write.
+    pub(crate) fn record_not_found(op: &'static str) -> Self {
+        let reason = "there is no such record, or the token cannot see it";
+        let mut error = Self::new(Kind::Request, op, reason);
+        error.0.code = "record_not_found".to_owned();
+        error
+    }
+
     /// Reads the error of the API. Without a code it is not one, and nothing changes.
-    pub(crate) fn add_details(&mut self, body: &[u8]) {
+    pub(crate) fn add_details(&mut self, body: &Body) {
         let Some((code, server)) = read_details(body) else { return };
         self.0.code = code;
         self.0.server = server;
@@ -170,9 +232,12 @@ impl Error {
     /// The reason for programs, such as `"not_unique"`. The server can have codes that are not in its
     /// documentation yet.
     ///
-    /// Two codes come from this crate. `"repeated_name"`: an object of the answer has a name twice, so its
-    /// meaning is not clear. `"request_check_failed"`: the answer does not have the value of
-    /// `Lobster-Request-Check` that the request had.
+    /// Four codes come from this crate. `"answer_too_large"`: the answer goes over a limit of this client, which
+    /// is in the text of the error. The server has the code `"result_too_large"` for its own limit.
+    /// `"repeated_name"`: an object of the answer has a name twice, so its
+    /// meaning is not clear. `"invalid_text"`: a name in the answer has only one half of a character.
+    /// `"request_check_failed"`: the answer does not have the value of `Lobster-Request-Check` that the request had. [`Client::edit`](crate::Client::edit) also gives
+    /// `"record_not_found"` itself, then without a status.
     pub fn code(&self) -> Option<&str> {
         Some(self.0.code.as_str()).filter(|code| !code.is_empty())
     }
@@ -205,11 +270,11 @@ impl Error {
     }
 }
 
-fn read_details(body: &[u8]) -> Option<(String, ServerText)> {
+fn read_details(body: &Body) -> Option<(String, ServerText)> {
     let answer = json::read_answer(body, &[])?;
     let error = json::read_object(answer.get("error")?, &[])?;
     let code = error.text("code")?;
-    let number = |name| error.get(name).and_then(|raw| raw.parse::<usize>().ok());
+    let number = |name| error.get(name).and_then(|raw| raw.text.parse::<usize>().ok());
     let span = match (number("start"), number("end")) {
         (Some(start), Some(end)) if start <= end => Some(start..end),
         _ => None,
@@ -219,6 +284,19 @@ fn read_details(body: &[u8]) -> Option<(String, ServerText)> {
         let (message, hint) = (error.text("message"), error.text("hint"));
         (code, ServerText { message, hint, span, position })
     })
+}
+
+/// Writes a number as 4,000,000.
+fn grouped(number: usize) -> String {
+    let digits = number.to_string();
+    let mut text = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index) % 3 == 0 {
+            text.push(',');
+        }
+        text.push(digit);
+    }
+    text
 }
 
 /// Accepts only letters and `_`, because the code is in the text of an error.

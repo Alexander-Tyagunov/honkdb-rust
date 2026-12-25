@@ -73,10 +73,86 @@ The client sends 0 and an empty text as they are, with two exceptions:
 exact text and does not calculate: give the text to the number library of your choice.
 
 `Value::Json` keeps the text of the server without a change. An object in it can have a name twice, because the
-server saves the text of a user as it is. Send a number with many digits in it as a string, because a server can round
-a JSON number.
+server saves the text of a user as it is. The server also keeps the text of each number in it, so `1.50` comes back
+as `1.50`. Such a number can have at most 1,000 digits, and an exponent from -400 to 400. The server refuses others
+with the code `invalid_value`, and a number above the largest 64-bit float with `invalid_request`. In the `default`
+of a field, it rounds a number to a 64-bit float. Many other programs round numbers when they read JSON. So send a
+number that must keep all its digits everywhere as a string, or use a `decimal` field.
 
 For `in $name`, give a `Vec` or `Param::list`.
+
+## Change a record
+
+`edit` is the first choice to change a record. When two programs change the same record at the same time, no change is
+lost. This needs a token with the role `write`.
+
+**This example adds 1 to the quantity of item 2.** Try it with the demo shop.
+
+```rust
+use lobsterdb::{Client, Kind, Record, Value, WriteOptions};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let db = Client::new(&std::env::var("LOBSTER_URL")?, &std::env::var("LOBSTER_TOKEN")?)?;
+    let options = WriteOptions::new().reason("one more");
+    let result = db.edit("items", 2, &["quantity"], &options, |item| {
+        // This can run up to 5 times, so it only calculates.
+        match item.get("quantity").and_then(Value::as_int) {
+            Some(quantity) => Record::from([("quantity", (quantity + 1).into())]),
+            None => Record::new(),
+        }
+    });
+    match result {
+        Ok(Some(_)) => println!("The quantity is saved."),
+        Ok(None) => println!("The item has no quantity, so nothing was written."),
+        Err(error) if error.kind() == Kind::UnknownOutcome => {
+            return Err("The change can be saved or not. Look before you try again.".into());
+        }
+        Err(error) => return Err(error.into()),
+    }
+    Ok(())
+}
+```
+
+`edit` reads the fields in the list and gives them to the function. The function returns the fields to write. The
+server saves them only when all fields from the list still have the values that were read. When one has changed,
+`edit` reads the record again and runs the function again.
+
+**The function can run up to 5 times.** So it must only calculate. It must not send mail, charge money or do another
+thing outside the database. Do that after `edit` has returned.
+
+- List each field that the function uses for its decision. A change of another field is not found.
+- The function can return only fields from the list. With `Record::new()`, nothing is written, and the result is `None`.
+- `try_edit` has a function that returns a `Result`. Its error ends the call, and nothing is written.
+- One time limit holds for the whole call with all runs, 40 s without an option. The time of the function counts, but
+  the client cannot stop the function.
+- Fields with the type `file` or `json` do not work. The server also refuses computed fields, after the function ran.
+- These names do not work: a field `id`, a field `not`, `true`, `false` or `null`, and a collection `select` or `from`.
+  Capital letters make a difference only for `id`: a field `ID` works. For such a field, use `Change::expected`.
+
+| Error | Meaning |
+| --- | --- |
+| `Kind::RecordChanged` | Somebody else changed the record in each of the 5 runs. Nothing was saved |
+| the code `record_not_found` | There is no such record, or the token cannot see it |
+| `Kind::UnknownOutcome` | The answer to the write was lost. See [Unknown outcome](#unknown-outcome) |
+| `Kind::Timeout` | When its text ends with "nothing was saved", the time was over before a write |
+
+### Your own expected values
+
+`edit` changes one record. For several changes in one write, or for a delete, read the values yourself and add them
+with `Change::expected`:
+
+```text
+Change::delete("bills", 7).expected(Record::from([("status", "draft".into())]))
+```
+
+When a record has other values now, the server saves nothing of the write. The error is `Kind::RecordChanged`, and
+`error.position()` is the number of the change, starting with 1. Read the records again and decide again. Do not send
+the same write again.
+
+`expected` needs at least one field: with an empty record or null in its place, the client sends nothing and returns an
+error. A field in it can be null, which means that the field was empty.
+
+Without `expected`, an update means "set this, whatever is there".
 
 ## Write
 
@@ -115,8 +191,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 `dry_run` saves nothing and shows the records before and after. `preview.more` is the number of records that are not
 in the answer.
 
-`saved.inserted_ids` has one entry for each new record, in the order of the changes. An entry is `None` when the
-server gives no id for that record, for example because the token cannot read it. The record is saved all the same.
+`saved.inserted_ids` has one entry for each new record, in the order of the changes. An entry is `None` only in
+an answer that the server repeats for an `Idempotency-Key`. This client sends no such key, so it is not `None` now.
 
 `saved.defaults` can leave out a new record. Use its `id` to find the record, and not its position.
 
@@ -167,7 +243,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 A file can have at most 25 MiB. `upload_file` saves a file in a record that exists. In a `write`, the whole
-request with its files can have at most 4 MiB.
+request with its files can have at most 4 MiB, and 200,000 values in its JSON. A server with less than 512 MiB of memory
+takes at most 1 MiB and 120,000 values. It refuses more with the code `request_too_large`.
+
+The changes of one `write` can read and write at most 128 MiB of records, and the server starts no new change after
+30 s. For more than that, it gives the code `write_too_large`, and nothing is saved. Then send fewer changes in one
+`write`.
 
 ## Errors
 
@@ -180,19 +261,29 @@ request with its files can have at most 4 MiB.
 | `Timeout` | There was no answer in time |
 | `Auth` | The server does not accept the token, or its role does not permit the call |
 | `Request` | The client or the server refused the input. Nothing was saved |
+| `RecordChanged` | The record does not have the expected values any more. Nothing was saved |
 | `Busy` | The server has no place for the call now |
 | `Server` | The server failed |
 | `Protocol` | The answer is not a valid one of a LobsterDB server |
 | `UnknownOutcome` | A write was sent, and it can be saved or not |
 
-`error.code()` is the reason for programs, such as `not_unique`. Two codes come from the client:
+`error.code()` is the reason for programs, such as `not_unique`. Four codes come from the client:
 
+- `answer_too_large`: the answer goes over a limit of this client. The text of the error has the limit. A result can
+  have 100,000 rows, 10,000 columns and 4,000,000 values. A history can have 10,000 entries, and the records in an
+  answer 1,000,000 values. An answer can have 17 MiB, a file 25 MiB, and JSON 131 levels. The server has the code
+  `result_too_large` for its own limits.
 - `repeated_name`: an object of the answer has a name twice, so its meaning is not clear.
+- `invalid_text`: a name in the answer has only one half of a character, such as `\ud800`, so it is not a text.
 - `request_check_failed`: the server did not return the check value of the request correctly. Perhaps a proxy removed
-  it or mixed up two answers, or the server is a build from before LobsterDB 0.1.0. See
+  it or mixed up two answers, or the server is older than LobsterDB 0.2.0. See
   [Connections and safety](#connections-and-safety) and [Compatibility](../COMPATIBILITY.md).
 
 A read gives `Protocol` with these codes, and a write that was sent gives `UnknownOutcome`.
+
+`edit` also gives the code `record_not_found` itself, when its read finds no record. Then `error.status()` is `None`.
+
+An error with the kind `RecordChanged` has no text of the server.
 
 The text of an error never has a value, the token, the address or a text of the server. `server_message()` and
 `server_hint()` have the text of the server, if it sent one. It can have data, so do not log it.
@@ -200,8 +291,9 @@ The text of an error never has a value, the token, the address or a text of the 
 ## Time and repetition
 
 A call has 40 s, and 150 s for a file. `Options::timeout` or `Client::with_timeout` sets another time. It holds for
-the whole call: the lookup of the name, the connection, TLS, the request, the answer and all repetitions. A server
-that sends one byte at a time cannot make it longer.
+the whole call: the lookup of the name, the connection, TLS, the request, the answer, the check of its JSON and all
+repetitions. A server that sends one byte at a time cannot make it longer. When the time ends while the client reads
+the JSON, a read gives `Kind::Timeout`, and a write that was sent gives `Kind::UnknownOutcome`.
 
 The client cannot stop two things in time:
 
@@ -218,6 +310,9 @@ attempts:
 - after a busy server that gives a time in `Retry-After`. The client waits at most 10 s for it. `ready` does not
   wait, because "not ready" is its answer,
 - one time after an answer without the right check value, or one that belongs to another request.
+
+`edit` repeats its reads in the same way. It sends each write one time. Only after the certain answer that the record
+changed, it starts a new run with a new read. Before that, it waits a random time of at most 20, 40, 80 and 160 ms.
 
 ## Connections and safety
 
