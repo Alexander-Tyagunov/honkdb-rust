@@ -86,6 +86,11 @@ impl<'a> Raw<'a> {
         self.check_names() == Some(Names::Good)
     }
 
+    /// Notes that the answer around this value goes over a limit.
+    pub fn exceed(self, what: &'static str, limit: usize) {
+        self.clock.exceed(what, limit);
+    }
+
     /// Returns nothing for a value that is not a text.
     pub fn read_text(self) -> Option<Cow<'a, str>> {
         let mut walker = Walker::new(self.text, self.clock);
@@ -238,6 +243,25 @@ pub(crate) fn list<'a, T>(
         read(raw).map(|one| all.push(one)).is_some()
     });
     is_valid.then_some(all)
+}
+
+/// Is [`list`] with a limit of this client. An answer that goes over it gets an error of its own, which names
+/// `what`.
+pub(crate) fn limited_list<'a, T>(
+    raw: Option<Raw<'a>>,
+    max: usize,
+    what: &'static str,
+    mut read: impl FnMut(Raw<'a>) -> Option<T>,
+) -> Option<Vec<T>> {
+    let mut count = 0;
+    list(raw, usize::MAX, |raw| {
+        if count == max {
+            raw.exceed(what, max);
+            return None;
+        }
+        count += 1;
+        read(raw)
+    })
 }
 
 /// Tells if a text of the caller is JSON with at most `max` levels.

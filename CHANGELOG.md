@@ -9,4 +9,5 @@
   least one field.
 - The time limit of a call also covers the check of the JSON in the answer.
 - An answer can have 131 levels, so each value that the server can store can be read.
+- An answer that goes over a limit of the client has the code `answer_too_large`.
 - `inserted_ids` has `None` only for an answer with `Lobster-Replayed: yes`.

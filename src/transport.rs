@@ -15,7 +15,7 @@ use crate::files;
 use crate::http::{Broken, Head, RequestHead};
 use crate::json::{self, Body};
 use crate::options::Options;
-use crate::scan::Clock;
+use crate::scan::{Clock, Excess};
 
 const MAX_ERROR_BODY: usize = 64 << 10;
 const MAX_ATTEMPTS: u32 = 3;
@@ -93,6 +93,8 @@ enum Problem {
     Late,
     /// The client refuses the answer for this reason.
     Refused(&'static str),
+    /// The body has more than this many bytes.
+    TooLarge(usize),
 }
 
 impl From<Broken> for Problem {
@@ -248,6 +250,10 @@ impl Transport {
             Problem::WrongCheck => {
                 return Failure { error: Error::wrong_check(call.op), again: Again::Once };
             }
+            Problem::TooLarge(limit) => {
+                let error = Error::too_large(call.op, Excess { what: "bytes", limit });
+                return Failure { error, again: Again::Never };
+            }
             Problem::Late => (Kind::Connection, "an answer to another request came", Again::Once),
             Problem::Refused(reason) => (Kind::Protocol, reason, Again::Never),
             Problem::Broken(Broken::Malformed) => {
@@ -325,7 +331,10 @@ fn receive(
     };
     // An error with a wrong frame is no better than another answer with one.
     let length = head.length.ok_or(Problem::Refused("the answer has no length"))?;
-    let body = conn.read_body(length, max)?;
+    let body = conn.read_body(length, max).map_err(|broken| match broken {
+        Broken::TooLarge => Problem::TooLarge(max),
+        broken => broken.into(),
+    })?;
     Ok((head, body, request_id))
 }
 

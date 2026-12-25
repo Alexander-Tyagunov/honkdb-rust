@@ -15,12 +15,21 @@ use serde::de::IgnoredAny;
 /// The bytes between two looks at the clock.
 const STEP: usize = 64 << 10;
 
-/// The time for the work on one answer.
+/// A limit of this client that an answer goes over.
+#[derive(Clone, Copy)]
+pub(crate) struct Excess {
+    /// What the answer has too many of, such as "rows".
+    pub what: &'static str,
+    pub limit: usize,
+}
+
+/// The time for the work on one answer. It also keeps the limit that ended the work.
 pub(crate) struct Clock {
     end: Option<Instant>,
     /// The bytes until the next look at the clock.
     left: Cell<usize>,
     is_over: Cell<bool>,
+    excess: Cell<Option<Excess>>,
     /// All bytes that were read, also those that were read again.
     #[cfg(test)]
     pub spent: Cell<usize>,
@@ -37,6 +46,7 @@ impl Clock {
             end: None,
             left: Cell::new(STEP),
             is_over: Cell::new(false),
+            excess: Cell::new(None),
             #[cfg(test)]
             spent: Cell::new(0),
         }
@@ -45,6 +55,15 @@ impl Clock {
     /// Tells if work stopped because there was no time.
     pub fn is_over(&self) -> bool {
         self.is_over.get()
+    }
+
+    /// Notes that the answer goes over a limit. The caller ends the work.
+    pub fn exceed(&self, what: &'static str, limit: usize) {
+        self.excess.set(Some(Excess { what, limit }));
+    }
+
+    pub fn excess(&self) -> Option<Excess> {
+        self.excess.get()
     }
 
     /// Counts work. It returns nothing when the time is over, and also each time after that.
@@ -208,7 +227,10 @@ impl<'a> Walker<'a> {
                     self.string()?;
                     continue;
                 }
-                b'[' | b'{' if depth == max => return None,
+                b'[' | b'{' if depth == max => {
+                    self.clock.exceed("levels", max);
+                    return None;
+                }
                 b'[' | b'{' => depth += 1,
                 _ => depth = depth.saturating_sub(1),
             }

@@ -289,8 +289,8 @@ impl fmt::Debug for Backup {
 pub(crate) fn read_query(body: &Body, request_id: Option<String>) -> Option<QueryResult> {
     let answer = json::read_answer(body, &["rows"])?;
     let text = |raw: Raw<'_>| raw.read_text().map(Cow::into_owned);
-    let columns: Vec<String> = json::list(answer.get("columns"), MAX_COLUMNS, text)?;
-    let types: Vec<String> = json::list(answer.get("types"), MAX_COLUMNS, text)?;
+    let texts = |name| json::limited_list(answer.get(name), MAX_COLUMNS, "columns", text);
+    let (columns, types) = (texts("columns")?, texts("types")?);
     let read = json::read_object(answer.get("stats")?, &[])?;
     let time = |read: &Object<'_>, name: &str| {
         read.count(name)?.try_into().ok().map(Duration::from_micros)
@@ -302,9 +302,15 @@ pub(crate) fn read_query(body: &Body, request_id: Option<String>) -> Option<Quer
         truncated: read.flag("truncated")?,
         elapsed: read.optional("elapsed_us", time)?,
     };
-    let is_small = stats.rows <= MAX_ROWS && stats.rows.checked_mul(columns.len())? <= MAX_VALUES;
-    if columns.len() != types.len() || !is_small {
+    if columns.len() != types.len() {
         return None;
+    }
+    let values = stats.rows.saturating_mul(columns.len());
+    for (what, count, limit) in [("rows", stats.rows, MAX_ROWS), ("values", values, MAX_VALUES)] {
+        if count > limit {
+            body.clock.exceed(what, limit);
+            return None;
+        }
     }
     let readers: Vec<Type> = types.iter().map(|name| Type::of(name)).collect();
     let rows = json::list(answer.get("rows"), stats.rows, |raw| read_row(raw, &readers))?;
@@ -408,7 +414,9 @@ pub(crate) fn read_dry_run(body: &Body, request_id: Option<String>) -> Option<Dr
     let answer = json::read_answer(body, &["records"])?;
     let mut records = RecordReader::new(&answer)?;
     Some(DryRunResult {
-        records: json::list(answer.get("records"), MAX_ENTRIES, |raw| records.change(raw))?,
+        records: json::limited_list(answer.get("records"), MAX_ENTRIES, "entries", |raw| {
+            records.change(raw)
+        })?,
         more: answer.count("more")?,
         triggers: answer.get("triggers").map(Json::from_answer),
         request_id,
@@ -426,10 +434,10 @@ pub(crate) fn read_history(
     if part.change.is_none() {
         let collection = part.collection.as_deref().unwrap_or_default();
         let entry = |raw| records.entry(collection, &json::read_object(raw, STATES)?);
-        let changes = json::list(answer.get("changes"), MAX_ENTRIES, entry)?;
+        let changes = json::limited_list(answer.get("changes"), MAX_ENTRIES, "entries", entry)?;
         return Some(History { changes, records: Vec::new(), more, request_id });
     }
-    let states = json::list(answer.get("states"), MAX_ENTRIES, |raw| {
+    let states = json::limited_list(answer.get("states"), MAX_ENTRIES, "entries", |raw| {
         records.change(raw).filter(|change| change.id.is_some())
     })?;
     let changes = vec![records.entry("", &answer)?];
@@ -547,18 +555,23 @@ impl RecordReader {
             let mut fields = HashMap::new();
             let are_valid = raw.members(|field, raw| {
                 let Some(name) = raw.read_text() else { return false };
-                reader.take() && fields.insert(field.into_owned(), Type::of(&name)).is_none()
+                reader.take(raw) && fields.insert(field.into_owned(), Type::of(&name)).is_none()
             });
             are_valid
-                && reader.take()
+                && reader.take(raw)
                 && reader.types.insert(collection.into_owned(), fields).is_none()
         });
         is_valid.then_some(reader)
     }
 
-    fn take(&mut self) -> bool {
-        self.left = self.left.saturating_sub(1);
-        self.left > 0
+    /// Counts one value or one name of a type.
+    fn take(&mut self, raw: Raw<'_>) -> bool {
+        let Some(left) = self.left.checked_sub(1) else {
+            raw.exceed("values", MAX_FIELDS);
+            return false;
+        };
+        self.left = left;
+        true
     }
 
     fn record(&mut self, collection: &str, raw: Raw<'_>) -> Option<Record> {
@@ -573,7 +586,7 @@ impl RecordReader {
                 None => Type::Other,
             };
             let Some(value) = kind.read(raw) else { return false };
-            self.take() && record.insert(field.into_owned(), value).is_none()
+            self.take(raw) && record.insert(field.into_owned(), value).is_none()
         });
         is_valid.then(|| record.into_iter().collect())
     }

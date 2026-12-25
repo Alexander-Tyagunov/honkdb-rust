@@ -267,8 +267,12 @@ The changes of one `write` can read and write at most 128 MiB of records, and th
 | `Protocol` | The answer is not a valid one of a LobsterDB server |
 | `UnknownOutcome` | A write was sent, and it can be saved or not |
 
-`error.code()` is the reason for programs, such as `not_unique`. Three codes come from the client:
+`error.code()` is the reason for programs, such as `not_unique`. Four codes come from the client:
 
+- `answer_too_large`: the answer goes over a limit of this client. The text of the error has the limit. A result can
+  have 100,000 rows, 10,000 columns and 4,000,000 values. A history can have 10,000 entries, and the records in an
+  answer 1,000,000 values. An answer can have 17 MiB, a file 25 MiB, and JSON 131 levels. The server has the code
+  `result_too_large` for its own limits.
 - `repeated_name`: an object of the answer has a name twice, so its meaning is not clear.
 - `invalid_text`: a name in the answer has only one half of a character, such as `\ud800`, so it is not a text.
 - `request_check_failed`: the server did not return the check value of the request correctly. Perhaps a proxy removed

@@ -5,12 +5,19 @@ use std::fmt;
 use std::ops::Range;
 
 use crate::json::{self, Body};
-use crate::scan::Names;
+use crate::scan::{Excess, Names};
 
 /// Some test builds with the number 0.1.0 send the header too, so the client checks the header and not the version.
 const WRONG_CHECK: &str = "the server did not return the header Lobster-Request-Check correctly. This client \
     needs LobsterDB 0.2.0 or later. A proxy or a mixed-up answer can be \
     the cause too";
+
+/// The code for an answer that goes over a limit of this client. The server has `result_too_large` for its own.
+const TOO_LARGE: &str = "answer_too_large";
+/// How to get a smaller answer, for the calls that can have one.
+const ASK_FOR_FEWER: &str = ". Ask for fewer rows, fields or entries.";
+/// Takes its place after a write was sent.
+const LOOK_FIRST: &str = ". The write can be saved. Look at the data before you send it again.";
 
 /// What a program can do about an [`Error`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -116,8 +123,24 @@ impl Error {
         error
     }
 
+    /// The answer goes over a limit of this client. The text has only the limit, and nothing of the answer.
+    pub(crate) fn too_large(op: &'static str, excess: Excess) -> Self {
+        let Excess { what, limit } = excess;
+        let end =
+            if matches!(op, "query" | "history" | "edit" | "dry run") { ASK_FOR_FEWER } else { "" };
+        let limit = grouped(limit);
+        let reason = format!("the answer has too many {what} for this client (limit {limit}){end}");
+        let mut error = Self::new(Kind::Protocol, op, reason);
+        error.0.code = TOO_LARGE.to_owned();
+        error
+    }
+
     /// The answer to a call is not valid, or the time was over before the client had read it.
     pub(crate) fn wrong_answer(op: &'static str, body: &Body) -> Self {
+        // The names have no meaning here: the JSON value of a user can have a name twice.
+        if let Some(excess) = body.clock.excess().filter(|_| !body.clock.is_over()) {
+            return Self::too_large(op, excess);
+        }
         let names = json::wrong_names(body);
         if body.clock.is_over() {
             return Self::new(Kind::Timeout, op, "the time was over before the answer was read");
@@ -142,6 +165,10 @@ impl Error {
     /// Makes the error of a write that was sent. It keeps the rest, such as the status.
     pub(crate) fn unknown(mut self) -> Self {
         self.0.kind = Kind::UnknownOutcome;
+        if self.0.code == TOO_LARGE {
+            let reason = self.0.reason.strip_suffix(ASK_FOR_FEWER).unwrap_or(&self.0.reason);
+            self.0.reason = Cow::Owned(format!("{reason}{LOOK_FIRST}"));
+        }
         self
     }
 
@@ -205,7 +232,9 @@ impl Error {
     /// The reason for programs, such as `"not_unique"`. The server can have codes that are not in its
     /// documentation yet.
     ///
-    /// Three codes come from this crate. `"repeated_name"`: an object of the answer has a name twice, so its
+    /// Four codes come from this crate. `"answer_too_large"`: the answer goes over a limit of this client, which
+    /// is in the text of the error. The server has the code `"result_too_large"` for its own limit.
+    /// `"repeated_name"`: an object of the answer has a name twice, so its
     /// meaning is not clear. `"invalid_text"`: a name in the answer has only one half of a character.
     /// `"request_check_failed"`: the answer does not have the value of `Lobster-Request-Check` that the request had. [`Client::edit`](crate::Client::edit) also gives
     /// `"record_not_found"` itself, then without a status.
@@ -255,6 +284,19 @@ fn read_details(body: &Body) -> Option<(String, ServerText)> {
         let (message, hint) = (error.text("message"), error.text("hint"));
         (code, ServerText { message, hint, span, position })
     })
+}
+
+/// Writes a number as 4,000,000.
+fn grouped(number: usize) -> String {
+    let digits = number.to_string();
+    let mut text = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index) % 3 == 0 {
+            text.push(',');
+        }
+        text.push(digit);
+    }
+    text
 }
 
 /// Accepts only letters and `_`, because the code is in the text of an error.
