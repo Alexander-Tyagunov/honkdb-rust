@@ -16,6 +16,11 @@ const WRONG_CHECK: &str = "the server did not return the header Lobster-Request-
 const TOO_LARGE: &str = "answer_too_large";
 /// How to get a smaller answer, for the calls that can have one.
 const ASK_FOR_FEWER: &str = ". Ask for fewer rows, fields or entries.";
+/// What is known after an error of a write whose code this version does not know.
+const NOT_CLEAR: &str = "the server refused the call or could not show its result. Look at the data before you \
+    send it again";
+const ROLES_CAN_USE: &str = "roles of the database would see or write the new field, and nothing was saved. A dry \
+    run shows which roles. A person decides if they can use the field";
 /// Takes its place after a write was sent.
 const LOOK_FIRST: &str = ". The write can be saved. Look at the data before you send it again.";
 
@@ -35,14 +40,21 @@ pub enum Kind {
     Request,
     /// The record does not have the values from [`Change::expected`](crate::Change::expected) any more.
     /// Nothing was saved. Read the record again before you decide on a new change.
+    ///
+    /// An upload with [`ExpectedFile`](crate::ExpectedFile) has it when another file is there now.
     RecordChanged,
+    /// Roles of the database would see or write a field that
+    /// [`Change::add_fields`](crate::Change::add_fields) adds. Nothing was saved. A dry run tells which roles. A
+    /// person decides if they can use the field, and not the program.
+    RolesCanUse,
     /// The server has no place for the call now.
     Busy,
     /// The server failed.
     Server,
     /// The answer is not one of a LobsterDB server, is cut, is too large, or belongs to another request.
     Protocol,
-    /// A write was sent, but there is no clear answer. It can be saved. Look at the data before you send
+    /// A write was sent, but there is no clear answer, or its error has a code that this version does not know.
+    /// It can be saved. Look at the data before you send
     /// it again. The client itself sends it again only with
     /// [`Options::write_keys`](crate::Options::write_keys), and this error can come after that too.
     UnknownOutcome,
@@ -57,6 +69,7 @@ impl Kind {
             Kind::Auth => "auth",
             Kind::Request => "request",
             Kind::RecordChanged => "record changed",
+            Kind::RolesCanUse => "roles can use",
             Kind::Busy => "busy",
             Kind::Server => "server",
             Kind::Protocol => "protocol",
@@ -197,6 +210,29 @@ impl Error {
         self
     }
 
+    /// Makes the error for new fields that roles can use. The hint of the server names the option that permits it.
+    /// A program must not follow it without a person, so this keeps no text of the server.
+    pub(crate) fn roles_can_use(mut self) -> Self {
+        self.0.kind = Kind::RolesCanUse;
+        self.0.reason = Cow::Borrowed(ROLES_CAN_USE);
+        (self.0.server.message, self.0.server.hint) = (None, None);
+        self
+    }
+
+    /// Makes the error of a write from an answer whose code does not tell if the write is saved.
+    pub(crate) fn not_clear(mut self) -> Self {
+        self.0.reason = Cow::Borrowed(NOT_CLEAR);
+        self.unknown()
+    }
+
+    /// The content of a file does not fit the hash that came with it. The text has no part of either.
+    pub(crate) fn file_hash_mismatch(op: &'static str) -> Self {
+        let reason = "the content does not have the hash that the server sent with it";
+        let mut error = Self::protocol(op, reason);
+        error.0.code = "file_hash_mismatch".to_owned();
+        error
+    }
+
     /// A query gave no record. The server has the same code for a write.
     pub(crate) fn record_not_found(op: &'static str) -> Self {
         let reason = "there is no such record, or the token cannot see it";
@@ -235,12 +271,13 @@ impl Error {
     /// The reason for programs, such as `"not_unique"`. The server can have codes that are not in its
     /// documentation yet.
     ///
-    /// Four codes come from this crate. `"answer_too_large"`: the answer goes over a limit of this client, which
+    /// Five codes come from this crate. `"answer_too_large"`: the answer goes over a limit of this client, which
     /// is in the text of the error. The server has the code `"result_too_large"` for its own limit.
     /// `"repeated_name"`: an object of the answer has a name twice, so its
     /// meaning is not clear. `"invalid_text"`: a name in the answer has only one half of a character.
     /// `"request_check_failed"`: the answer does not have the value of `Lobster-Request-Check` that the request
-    /// had. [`Client::edit`](crate::Client::edit) also gives `"record_not_found"` itself, then without a status.
+    /// had. `"file_hash_mismatch"`: a downloaded file does not have the hash that the server sent with it.
+    /// [`Client::edit`](crate::Client::edit) also gives `"record_not_found"` itself, then without a status.
     pub fn code(&self) -> Option<&str> {
         Some(self.0.code.as_str()).filter(|code| !code.is_empty())
     }

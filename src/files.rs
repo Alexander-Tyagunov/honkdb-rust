@@ -1,6 +1,10 @@
 //! Files in records, and the rules for their names.
 
 use std::fmt;
+use std::str::FromStr;
+
+use rustls::SupportedCipherSuite::{Tls12, Tls13};
+use rustls::crypto::aws_lc_rs::cipher_suite::TLS13_AES_128_GCM_SHA256;
 
 use crate::error::Error;
 use crate::json;
@@ -38,6 +42,78 @@ impl fmt::Debug for FilePlace {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("FilePlace")
     }
+}
+
+/// The SHA-256 of the content of a file. Two files with the same content have the same hash, also when their names
+/// and media types are different.
+///
+/// It is as private as the file: with it, somebody can check a guess of the content. So `{:?}` hides it, and only
+/// [`FileHash::as_str`] shows it. Do not write it into a log.
+///
+/// ```
+/// use lobsterdb::FileHash;
+///
+/// let hash = FileHash::of(b"abc");
+/// assert!(hash.as_str().starts_with("ba7816bf"));
+/// assert_eq!(hash.as_str().parse::<FileHash>()?, hash);
+/// assert!("".parse::<FileHash>().is_err());
+/// # Ok::<(), lobsterdb::Error>(())
+/// ```
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct FileHash(String);
+
+impl FileHash {
+    /// Calculates the hash of a content.
+    pub fn of(content: &[u8]) -> Self {
+        // The library for TLS has this function already, and both kinds of its suites have it at the same place.
+        let suite = match &TLS13_AES_128_GCM_SHA256 {
+            Tls12(suite) => &suite.common,
+            Tls13(suite) => &suite.common,
+        };
+        let sum = suite.hash_provider.hash(content);
+        FileHash(sum.as_ref().iter().map(|byte| format!("{byte:02x}")).collect())
+    }
+
+    /// Shows the hash: 64 of the characters `0` to `9` and `a` to `f`.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub(crate) fn into_text(self) -> String {
+        self.0
+    }
+}
+
+/// Accepts only the form of the server, without capital letters and spaces.
+impl FromStr for FileHash {
+    type Err = Error;
+
+    fn from_str(text: &str) -> Result<Self, Error> {
+        let is_right =
+            text.len() == 64 && text.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'));
+        if is_right {
+            Ok(FileHash(text.to_owned()))
+        } else {
+            Err(Error::refuse("the hash of a file must have 64 of the characters 0-9 and a-f"))
+        }
+    }
+}
+
+/// Hides the hash.
+impl fmt::Debug for FileHash {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("FileHash")
+    }
+}
+
+/// What a field must have now, so that [`Client::upload_file_expecting`](crate::Client::upload_file_expecting)
+/// saves a file in it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ExpectedFile {
+    /// The file with this hash.
+    Hash(FileHash),
+    /// No file.
+    NoFile,
 }
 
 /// A file to save.
@@ -96,11 +172,14 @@ pub struct File {
     pub name: String,
     /// The bytes of the file.
     pub content: Vec<u8>,
+    /// The hash of the content. The client has compared both. It is `None` when an older server did not send one, and
+    /// then nothing was compared.
+    pub sha256: Option<FileHash>,
     /// Finds the call in the log of the server.
     pub request_id: Option<String>,
 }
 
-/// Hides the name and the content.
+/// Hides the name, the content and the hash.
 impl fmt::Debug for File {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "File({} bytes)", self.content.len())
@@ -117,9 +196,12 @@ pub struct FileInfo {
     pub media_type: String,
     /// The number of bytes.
     pub size: i64,
+    /// The hash of the content. It is `None` when an older server did not send one. That does not mean that there is
+    /// no file.
+    pub sha256: Option<FileHash>,
 }
 
-/// Hides the name.
+/// Hides the name and the hash.
 impl fmt::Debug for FileInfo {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "FileInfo({} bytes)", self.size)

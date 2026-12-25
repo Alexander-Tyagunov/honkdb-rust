@@ -232,6 +232,7 @@ fn a_complete_answer_is_never_asked_for_again() {
     let refusals = [
         (409, "key_reused", Kind::Request),
         (409, "record_changed", Kind::RecordChanged),
+        (409, "roles_can_use", Kind::RolesCanUse),
         (400, "invalid_request", Kind::Request),
         (403, "not_allowed", Kind::Auth),
         (429, "rate_limited", Kind::Busy),
@@ -239,6 +240,8 @@ fn a_complete_answer_is_never_asked_for_again() {
         (507, "disk_full", Kind::Server),
         // The API does not promise it for this one.
         (500, "internal", Kind::UnknownOutcome),
+        // The client does not know what this one means.
+        (409, "a_code_of_later", Kind::UnknownOutcome),
     ];
     for (status, code, kind) in refusals {
         let server =
@@ -273,9 +276,11 @@ fn a_complete_answer_is_never_asked_for_again() {
 
 #[test]
 fn after_a_lost_answer_only_a_good_one_helps() {
-    let answers: [(&str, Answer); 11] = [
+    let answers: [(&str, Answer); 13] = [
         ("changed", |request| Reply::error(request, 409, "record_changed")),
         ("a used key", |request| Reply::error(request, 409, "key_reused")),
+        ("roles", |request| Reply::error(request, 409, "roles_can_use")),
+        ("a new code", |request| Reply::error(request, 409, "a_code_of_later")),
         ("the token ended", |request| Reply::error(request, 401, "unauthorized")),
         ("no right", |request| Reply::error(request, 403, "not_allowed")),
         ("wrong input", |request| Reply::error(request, 400, "invalid_request")),
@@ -346,8 +351,38 @@ fn a_server_without_keys_gets_no_key_and_no_second_try() {
 }
 
 #[test]
+fn only_the_part_about_keys_decides_how_a_write_is_sent() {
+    for strange in [
+        r#""schema_changes":"add_fields""#,
+        r#""schema_changes":[1,null]"#,
+        r#""schema_changes":[],"schema_changes":["add_fields"]"#,
+        r#""Schema_Changes":{}"#,
+        r#""version":1"#,
+        r#""token":{"name":"a","name":"b"}"#,
+        r#""limits":null,"later":[{}]"#,
+    ] {
+        let answer = format!(r#"{{{strange},"idempotency":{{"seconds":3600}}}}"#);
+        let server = start_with(
+            move |request, _| Reply::json(request, answer.clone()),
+            |request, write| if write == 1 { Reply::nothing(request) } else { kept(request, "[]") },
+        );
+        let db = client(&server);
+        assert!(write(&db).unwrap().replayed, "{strange}");
+        let writes = requests(&server, "/v1/write");
+        assert_eq!(writes.len(), 2, "{strange}");
+        assert!(writes[0].header(KEY).is_some(), "{strange}");
+        assert_eq!(writes[0].header(KEY), writes[1].header(KEY), "{strange}");
+        assert_eq!(writes[0].body, writes[1].body, "{strange}");
+        if strange.contains("chema") {
+            // Only this call reads the rest.
+            assert_eq!(db.info().unwrap_err().kind(), Kind::Protocol, "{strange}");
+        }
+    }
+}
+
+#[test]
 fn nothing_is_sent_when_the_question_about_keys_fails() {
-    let answers: [(&str, Answer, Kind); 9] = [
+    let answers: [(&str, Answer, Kind); 11] = [
         ("no answer", Reply::nothing, Kind::Connection),
         ("a failure", |request| Reply::error(request, 500, "internal"), Kind::Server),
         ("a wrong token", |request| Reply::error(request, 401, "unauthorized"), Kind::Auth),
@@ -355,6 +390,16 @@ fn nothing_is_sent_when_the_question_about_keys_fails() {
         ("no JSON", |request| Reply::json(request, "{"), Kind::Protocol),
         ("another type", |request| info(request, "3600"), Kind::Protocol),
         ("a wrong time", |request| info(request, r#"{"seconds":-1}"#), Kind::Protocol),
+        (
+            "two times",
+            |request| info(request, r#"{"seconds":3600},"idempotency":null"#),
+            Kind::Protocol,
+        ),
+        (
+            "another form of the name",
+            |request| Reply::json(request, r#"{"Idempotency":{"seconds":3600}}"#),
+            Kind::Protocol,
+        ),
         ("no check", |request| hour(request).without(CHECK), Kind::Protocol),
         // Without the check, it does not tell that the route is missing.
         (

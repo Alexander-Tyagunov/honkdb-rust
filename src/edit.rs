@@ -8,7 +8,7 @@ use crate::answer::{self, Found, WriteResult};
 use crate::client::Client;
 use crate::error::{Error, Kind};
 use crate::moment::Limit;
-use crate::request::{self, Change, Query, WriteOptions};
+use crate::request::{self, Change, Query, Sent, WriteOptions};
 use crate::transport::Call;
 use crate::value::Record;
 
@@ -59,7 +59,8 @@ impl Client {
     /// - The code `record_not_found`: there is no such record, or the token cannot see it.
     /// - [`Kind::UnknownOutcome`]: the answer to the write was lost. The function does not run again.
     ///
-    /// Fields with the type `file` or `json` do not work here.
+    /// Fields with the type `file` or `json` do not work here: the call ends before the function runs. For a file, use
+    /// [`Client::upload_file_expecting`], or an update with [`Change::expected`].
     pub fn edit(
         &self,
         collection: &str,
@@ -154,10 +155,11 @@ impl Client {
         options: &WriteOptions,
         limit: Limit,
     ) -> Result<WriteResult, Error> {
-        let body = request::write_body(&[change], options, false)?;
+        let changes = [change];
+        let body = request::write_body(&changes, options, false)?;
         self.time_left(limit)?;
         // An earlier run can have sent a write, so "nothing was sent" is not enough.
-        self.save(OP, &body, 1, limit).map_err(Error::nothing_saved)
+        self.save(OP, &body, Sent::new(&changes), limit).map_err(Error::nothing_saved)
     }
 
     /// Two clients that met one time must not meet again.

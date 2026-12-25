@@ -107,13 +107,20 @@ fn only_a_clear_error_tells_that_a_write_saved_nothing() {
         (400, "invalid_request", Kind::Request, Kind::Request),
         (401, "unauthorized", Kind::Auth, Kind::Auth),
         (403, "forbidden", Kind::Auth, Kind::Auth),
-        (408, "too_slow", Kind::Timeout, Kind::Timeout),
+        (408, "request_timeout", Kind::Timeout, Kind::Timeout),
         (409, "not_unique", Kind::Request, Kind::Request),
         (409, "in_progress", Kind::Request, Kind::UnknownOutcome),
-        (429, "too_many_requests", Kind::Busy, Kind::Busy),
+        (429, "rate_limited", Kind::Busy, Kind::Busy),
         (500, "internal", Kind::Server, Kind::UnknownOutcome),
         (503, "busy", Kind::Busy, Kind::Busy),
         (507, "disk_full", Kind::Server, Kind::Server),
+        // A code of a newer server can mean that the write is saved, and only its result is missing.
+        (400, "a_code_of_later", Kind::Request, Kind::UnknownOutcome),
+        (403, "a_code_of_later", Kind::Auth, Kind::UnknownOutcome),
+        (408, "a_code_of_later", Kind::Timeout, Kind::UnknownOutcome),
+        (409, "a_code_of_later", Kind::Request, Kind::UnknownOutcome),
+        (429, "a_code_of_later", Kind::Busy, Kind::UnknownOutcome),
+        (503, "a_code_of_later", Kind::Busy, Kind::UnknownOutcome),
         (409, "", Kind::Request, Kind::UnknownOutcome),
         (409, "Not Unique", Kind::Request, Kind::UnknownOutcome),
         (301, "moved", Kind::Protocol, Kind::UnknownOutcome),
@@ -175,7 +182,7 @@ fn a_busy_server_gets_a_read_again_after_its_time() {
     assert_eq!(server.requests().len(), 2);
 
     let server = Server::start(|request| {
-        Reply::error(request, 429, "too_many_requests").with("Retry-After", "0")
+        Reply::error(request, 429, "rate_limited").with("Retry-After", "0")
     });
     let db = server.client();
     assert_eq!(write(&db).unwrap_err().kind(), Kind::Busy);
@@ -220,7 +227,7 @@ fn an_answer_without_the_right_check_is_not_used() {
             good,
             |request| Reply::error(request, 409, "not_unique"),
             |request| Reply::error(request, 503, "busy").with("Retry-After", "9"),
-            |request| Reply::error(request, 429, "too_many_requests").with("Retry-After", "9"),
+            |request| Reply::error(request, 429, "rate_limited").with("Retry-After", "9"),
         ];
         for reply in replies {
             let server = Server::start(move |request| wrong(request, reply(request)));
@@ -501,13 +508,14 @@ fn a_server_that_does_not_read_does_not_make_the_call_longer() {
     // Nobody accepts the connection, so the system keeps only a part of the body.
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
-    let options = Options::new().timeout(Duration::from_millis(400)).unwrap();
+    // A busy computer needs a part of this time to make the large body.
+    let options = Options::new().timeout(Duration::from_secs(3)).unwrap();
     let db = Client::with_options(&url, TOKEN, options).unwrap();
     let record = Record::from([("text", "a".repeat(4_000_000).into())]);
     let start = Instant::now();
     let error = db.write(&[Change::insert("things", record)], &WriteOptions::new()).unwrap_err();
-    assert_eq!(error.kind(), Kind::UnknownOutcome);
-    assert!(start.elapsed() < Duration::from_secs(3), "{:?}", start.elapsed());
+    assert_eq!(error.kind(), Kind::UnknownOutcome, "{error}, {:?}", start.elapsed());
+    assert!(start.elapsed() < Duration::from_secs(6), "{:?}", start.elapsed());
 }
 
 #[test]

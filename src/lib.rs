@@ -58,12 +58,12 @@ mod value;
 mod write;
 
 pub use answer::{
-    Backup, Defaults, DryRunResult, History, HistoryEntry, HistoryRequest, QueryResult,
-    RecordChange, State, Stats, WriteResult,
+    AddedField, Backup, Defaults, DryRunResult, History, HistoryEntry, HistoryRequest, QueryResult,
+    RecordChange, Roles, SecondLink, ServerInfo, State, Stats, WriteResult,
 };
 pub use client::Client;
 pub use error::{Error, Kind};
-pub use files::{File, FileInfo, FilePlace, NewFile};
+pub use files::{ExpectedFile, File, FileHash, FileInfo, FilePlace, NewFile};
 pub use options::Options;
 pub use request::{Change, Param, Query, WriteOptions};
 pub use time::{Appointment, Date, Timestamp};

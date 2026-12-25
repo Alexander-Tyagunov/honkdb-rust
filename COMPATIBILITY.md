@@ -12,18 +12,40 @@ Without the right header, each call fails with the code `request_check_failed`, 
 An old server is not the only possible cause: a proxy can remove the header or mix up answers. No option turns the
 check off.
 
-The tests ran with this version of LobsterDB:
+The last complete run of the tests was with this version of LobsterDB:
 
 | | |
 | --- | --- |
-| Commit | `ce315873711b0bd667dfb547d84c36c5141f3409703c345561d63214a71f82ae` |
+| Commit | `ad7b36512401087702bb00119ed2aff17188cfb12e7b5ca0b0ffd332a47d80aa` |
 | Version | 0.2.0 |
-| SHA-256 of the program for the tests | `5c08845e0c3a3cc05fe5938e3b059e34ed7da87f61619636e3b0c53509ecc8c1` |
-| Shared cases of the API | 1.4, from the same commit |
+| SHA-256 of the program for the tests | `d835f2776f590c04735f4d4d9811fc9432c5e13efbb7073a8ea7ed66f8dfbcc1` |
+| Shared cases of the API | 1.6, from the commit below, which has the same files |
 
-`conformance/` has an unchanged copy of these cases and of `openapi.yaml`. `tests/conformance.rs` runs 118 of the 315
-cases. It lists each of the others with the reason, in most cases because the client has no call for the route or
-makes its own `Idempotency-Key`.
+`conformance/` has an unchanged copy of the shared cases 1.6 and of `openapi.yaml`, from the commit
+`aaf901aabf015ad8914a84c245e9c054a3597d2352df72631345b62edba7997c`. `tests/conformance.rs` runs 167 of the 376 cases. It
+lists each of the others with the reason, in most cases because the client has no call for the route or writes the
+header itself.
+
+### New fields and hashes of files
+
+The engine marks these parts as drafts, so their form can still change. An older server does not have them:
+
+| Part of the client | With an older server |
+| --- | --- |
+| `Change::add_fields` | the server refuses the write. `schema_changes` of `Client::info` is empty |
+| `added_fields` and `second_links` | empty. `None` after `add_fields`, when the answer has no `added_fields` |
+| `File::sha256` and `FileInfo::sha256` | `None`, and a download is not compared with a hash |
+| `Client::upload_file_expecting` | the server refuses the upload, and saves nothing |
+| the hash of a file in `Change::expected` | the server refuses the write |
+
+The client refuses an empty `fill` and a `fill` that is null. A server accepts an empty object there.
+
+`edit` does not work with a field of the type `file`, also when the server gives a hash.
+
+### Codes that the client does not know
+
+The client says that a write saved nothing only for the codes in the list of `openapi.yaml`. After each other code, the
+outcome is unknown, and the client does not send the write again. A test compares the client with this list.
 
 ### Writes that are sent again
 
@@ -96,20 +118,21 @@ these two crates.
 
 ## Tested
 
-On 2026-12-25, `scripts/check.sh` passed on macOS 27.3 with an ARM processor, with Rust 1.100.1 and the commit of
-LobsterDB above. This included the tests with a real server, the shared cases that this client can run, and the
-examples.
+On 2026-12-25, `scripts/check.sh` passed on macOS 27.3 with an ARM processor, with Rust 1.100.1 and the version of
+LobsterDB in the first table. This included the tests with a real server, the shared cases that this client can run, and
+the examples.
 
 Not tested:
 
+- [New fields and hashes of files](#new-fields-and-hashes-of-files) with an older server. The tests use an imitation
 - A released LobsterDB 0.2.0
 - Rust 1.85
 - Linux and Windows
 
 ## Differences from the Go client
 
-This part does not cover `edit`, `Change::expected` and `Options::write_keys` yet. The other calls and the rules are the
-same. These parts differ:
+This part does not cover `edit`, `Change::expected`, `Options::write_keys`, new fields, hashes of files and
+`Client::info` yet. The other calls and the rules are the same. These parts differ:
 
 | | Go | Rust |
 | --- | --- | --- |
@@ -154,4 +177,4 @@ In an answer, Rust gives `None` for a part that the server left out. Go gives 0 
 
 When a number is missing that the server must send, such as `more`, Go gives 0, and Rust gives an error.
 
-Neither client has public calls for `/v1/info`, the schema, load, export, metrics, pages and MCP.
+This client has no public calls for the schema, load, export, metrics, pages and MCP.

@@ -161,7 +161,7 @@ fn edit_stops_after_five_runs() {
 #[test]
 fn a_lost_answer_to_the_write_never_runs_the_function_again() {
     type Lose = fn(&Request) -> Reply;
-    let ways: [(&str, Lose); 6] = [
+    let ways: [(&str, Lose); 7] = [
         ("no answer", Reply::nothing),
         ("half an answer", |request| {
             let bytes = changed(request).bytes();
@@ -176,6 +176,7 @@ fn a_lost_answer_to_the_write_never_runs_the_function_again() {
             Reply::new(request, 409, "application/json", body)
         }),
         ("a failure of the server", |request| Reply::error(request, 500, "record_changed")),
+        ("a code of a newer server", |request| Reply::error(request, 409, "a_code_of_later")),
     ];
     for (way, lose) in ways {
         // A second write would get a certain record_changed, which says nothing about the first one.
@@ -324,6 +325,10 @@ fn a_field_can_have_the_name_of_a_stage() {
 fn some_types_are_refused_before_the_function_runs() {
     let types = [
         ("file", r#"{"name":"a.txt","type":"text/plain","size":1}"#),
+        (
+            "file",
+            r#"{"name":"a.txt","type":"text/plain","size":0,"sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}"#,
+        ),
         ("file", "null"),
         ("json", "[1.0]"),
         ("json", "null"),

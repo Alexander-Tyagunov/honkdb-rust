@@ -7,6 +7,8 @@ info:
     The contract is this file together with README.md in the same directory. README.md has the rules
     that a schema cannot say: the order of the checks, what a role hides, and when to send a request
     again. `x-state` is `fixed` or `draft`. An SDK can repeat only a request with `x-read: true`.
+    No server has a part with `x-served: false` yet: `pages`, `cursor`, `next` and `state` of a query, and the
+    code `cursor_expired`. A request with `pages` or `cursor` gets 400.
     An answer without the header Lobster-Api-Version does not come from this API.
   license:
     name: Apache-2.0
@@ -111,7 +113,7 @@ paths:
       operationId: query
       x-read: true
       tags: [data]
-      summary: Run a query, or get the next page of one
+      summary: Run a query
       x-role: read
       x-state: fixed
       requestBody:
@@ -284,6 +286,10 @@ paths:
               schema:
                 type: string
                 pattern: "^attachment; filename\\*=UTF-8''([A-Za-z0-9._-]|%[0-9A-F]{2})+$"
+            Lobster-File-Sha256:
+              required: true
+              description: The SHA-256 of the content. It is as private as the file.
+              schema: { type: string, pattern: "^[0-9a-f]{64}$" }
           content:
             application/octet-stream:
               schema: { type: string, format: binary, maxLength: 26214400 }
@@ -307,6 +313,21 @@ paths:
             names that the server refuses.
           schema: { type: string, minLength: 1, maxLength: 765 }
           example: M%C3%A4rz%202026.pdf
+        - name: expected
+          in: query
+          required: false
+          description: >
+            Draft. With sha256, the server saves the file only when the field has the file of the header
+            Lobster-File-Expected. With null, only when it has no file. Otherwise the answer is 409
+            record_changed.
+          schema: { enum: [sha256, "null"] }
+        - name: Lobster-File-Expected
+          in: header
+          required: false
+          description: >
+            Draft. The SHA-256 of the file that the client wants to replace. Exactly one time with
+            expected=sha256, and never without it.
+          schema: { type: string, pattern: "^[0-9a-f]{64}$" }
       requestBody:
         required: true
         content:
@@ -454,7 +475,7 @@ components:
           properties:
             code:
               type: string
-              description: A client accepts codes that are not in this list.
+              description: A client accepts codes that are not in this list. No server sends cursor_expired yet.
               x-known-codes:
                 "400": [invalid_request, invalid_query, invalid_input, invalid_value, unknown_name]
                 "401": [unauthorized]
@@ -462,7 +483,7 @@ components:
                 "404": [not_found, record_not_found]
                 "405": [method_not_allowed]
                 "408": [request_timeout]
-                "409": [id_exists, not_unique, broken_link, backup_running, no_backup_dir, cursor_expired, key_reused, record_changed]
+                "409": [id_exists, not_unique, broken_link, backup_running, no_backup_dir, cursor_expired, key_reused, record_changed, roles_can_use]
                 "413": [request_too_large]
                 "421": [wrong_host]
                 "422": [required, check_failed, query_too_large, query_timeout, result_too_large, write_too_large]
@@ -562,10 +583,12 @@ components:
         params: { $ref: "#/components/schemas/Params" }
         max_rows: { type: integer, minimum: 0, default: 1000, description: More than 100000 gives 100000. }
         zone: { type: string, example: Europe/Berlin }
-        pages: { type: boolean, default: false, x-state: draft }
+        pages: { type: boolean, default: false, x-state: draft, x-served: false, description: Not served yet. It gets 400. }
     NextPage:
+      description: Not served yet. It gets 400.
       type: object
       x-state: draft
+      x-served: false
       additionalProperties: false
       required: [cursor]
       properties:
@@ -585,12 +608,18 @@ components:
         columns: { type: array, items: { type: string } }
         types: { type: array, items: { type: string } }
         rows: { type: array, items: { $ref: "#/components/schemas/Row" } }
-        next: { type: string, x-state: draft, pattern: "^[A-Za-z0-9_-]{43}$", description: 256 random bits for the next page }
+        next:
+          description: Not served yet. 256 random bits for the next page.
+          x-state: draft
+          x-served: false
+          type: string
+          pattern: "^[A-Za-z0-9_-]{43}$"
         state:
           description: >-
-            A text that changes when a commit touches a collection of the query. It is no proof that a record is
+            Not served yet. A text that changes when a commit touches a collection of the query. It is no proof that a record is
             unchanged. A token with a role of the database and a token with --can (not built yet) do not get it.
           x-state: draft
+          x-served: false
           x-hidden-from-database-roles: true
           type: string
           maxLength: 64
@@ -625,6 +654,7 @@ components:
           items:
             anyOf:
               - $ref: "#/components/schemas/RecordChange"
+              - $ref: "#/components/schemas/AddFields"
               - $ref: "#/components/schemas/OtherChange"
         dry_run: { type: boolean, default: false }
         reason: { type: string }
@@ -657,7 +687,8 @@ components:
     Expected:
       description: >-
         Values that the client read before. It needs the right to read the record and each field. Computed fields and
-        fields with the type file or json are not allowed. When one value is different now, nothing is saved, and the
+        fields with the type json are not allowed. The value of a file is the sha256 of an answer, or null for no
+        file. When one value is different now, nothing is saved, and the
         answer is 409 record_changed with only the position of the change. An empty object and null are 400, and only a
         missing member means no comparison. README.md has the order of the checks.
         Only in /v1/write and in the tool write of /mcp.
@@ -665,6 +696,59 @@ components:
       type: object
       minProperties: 1
       additionalProperties: true
+    AddFields:
+      description: >-
+        New fields in a collection that exists. A server that has it says so with schema_changes in /v1/info. Not in
+        /v1/load. A token with a role of the database gets 403 not_allowed.
+      x-state: draft
+      type: object
+      additionalProperties: false
+      required: [op, collection, fields]
+      properties:
+        op: { const: add_fields }
+        collection: { type: string }
+        fields:
+          type: array
+          minItems: 1
+          items: { $ref: "#/components/schemas/NewField" }
+        fill:
+          description: >-
+            A value of a new field for all records that are there. Without it, they have null. Null is an error, and so is
+            a field with the type json or file, or with auto.
+          type: object
+          additionalProperties: true
+        roles_can_use:
+          description: >-
+            A person agreed that each role that can use the collection can use its new fields. Without it, the answer is
+            409 roles_can_use when there is such a role. A dry run works without it.
+          type: boolean
+          default: false
+    AddedField:
+      x-state: draft
+      type: object
+      required: [collection, field, filled]
+      properties:
+        collection: { type: string }
+        field: { type: string }
+        filled: { $ref: "#/components/schemas/Count", description: The records that got the value of fill }
+        visible_to_roles:
+          description: Only in a dry run. The names of the roles for an admin, and true or false for another token.
+          type: [array, boolean]
+          items: { type: string }
+        writable_by_roles:
+          description: Only in a dry run, as visible_to_roles
+          type: [array, boolean]
+          items: { type: string }
+    SecondLink:
+      description: A warning. The collection has two links to the target now, so has() must name one of them.
+      x-state: draft
+      type: object
+      required: [collection, field, target, use]
+      properties:
+        collection: { type: string }
+        field: { type: string }
+        target: { type: string }
+        use: { type: string }
     OtherChange:
       description: docs/server.md has the members of each operation. The server refuses unknown ones.
       type: object
@@ -697,6 +781,12 @@ components:
               record: { $ref: "#/components/schemas/Record" }
         types: { $ref: "#/components/schemas/Types", description: Only with defaults }
         defaults_complete: { const: false, description: Only when some defaults are missing here }
+        added_fields:
+          description: Only with add_fields, and never in a repeated answer
+          x-state: draft
+          type: array
+          items: { $ref: "#/components/schemas/AddedField" }
+        second_links: { type: array, x-state: draft, items: { $ref: "#/components/schemas/SecondLink" } }
         triggers: { type: array, items: { type: object } }
     DryRun:
       type: object
@@ -707,6 +797,8 @@ components:
         dry_run: { const: true }
         records: { type: array, items: { $ref: "#/components/schemas/Difference" } }
         more: { $ref: "#/components/schemas/Count" }
+        added_fields: { type: array, x-state: draft, items: { $ref: "#/components/schemas/AddedField" } }
+        second_links: { type: array, x-state: draft, items: { $ref: "#/components/schemas/SecondLink" } }
         triggers: { type: array, items: { type: object } }
     Difference:
       type: object
@@ -886,7 +978,7 @@ components:
               properties:
                 can:
                   type: [array, "null"]
-                  items: { enum: [insert, update, delete, schema] }
+                  items: { enum: [read, insert, update, delete, schema] }
                 last_day: { type: [string, "null"], format: date }
         idempotency:
           description: null when the server has no keys for a safe write
@@ -905,6 +997,13 @@ components:
           description: A load can have labels. Missing in a server that refuses them.
           x-state: draft
           type: boolean
+        schema_changes:
+          description: >-
+            The operations of /v1/write that change the fields of a collection. A client MUST accept a name that it does
+            not know. Missing in a server without them.
+          x-state: draft
+          type: array
+          items: { type: string }
         limits:
           type: object
           description: >-

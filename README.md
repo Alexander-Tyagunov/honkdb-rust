@@ -40,7 +40,7 @@ and uses it when the server supports it.
 
 ## Documents
 
-- [The guide](docs/guide.md): queries, values, changes, files, errors, connections
+- [The guide](docs/guide.md): queries, values, changes, new fields, files, errors, connections
 - [Compatibility](COMPATIBILITY.md): servers, versions of Rust, and what is not tested
 - [Security](SECURITY.md): how to report a problem
 - [Changes](CHANGELOG.md)

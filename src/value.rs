@@ -6,7 +6,7 @@ use std::fmt;
 use std::str::FromStr;
 
 use crate::error::Error;
-use crate::files::{FileInfo, NewFile};
+use crate::files::{FileHash, FileInfo, NewFile};
 use crate::json::{self, Raw};
 use crate::scan::{Clock, Names};
 use crate::time::{Appointment, Date, Timestamp};
@@ -277,6 +277,13 @@ values! {
 impl From<NewFile> for Value {
     fn from(file: NewFile) -> Self {
         Value::NewFile(file)
+    }
+}
+
+/// Is for [`Change::expected`](crate::Change::expected), where the hash stands for the file.
+impl From<FileHash> for Value {
+    fn from(hash: FileHash) -> Self {
+        Value::String(hash.into_text())
     }
 }
 

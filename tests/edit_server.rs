@@ -330,17 +330,20 @@ fn the_server_reads_the_refused_words_in_another_way() {
                 && result.rows == [[Value::Int(1), Value::String("mark".to_owned())]]
         })
     };
-    let names = ["Not", "True", "False", "Null", "NOT", "TRUE", "FALSE", "NULL", "plain"];
-    let fields = names.map(|name| (name, "string"));
-    let record = || Record::from(names.map(|name| (name, "mark".into())));
-    db.write(&collection("things", &fields, record()), &none).unwrap();
-    for name in names {
-        assert_eq!(is_read("things", name), name == "plain", "{name}");
+    let record = |name: &str| Record::from([(name, "mark".into())]);
+    // Only an older server makes a field with one of these names, but this one still opens its database.
+    for name in ["Not", "True", "False", "Null", "NOT", "TRUE", "FALSE", "NULL"] {
+        let changes = collection("things", &[(name, "string")], record(name));
+        let error = db.write(&changes, &none).unwrap_err();
+        assert_eq!(error.code(), Some("invalid_input"), "{name}");
     }
+    let fields = [("plain", "string")];
+    db.write(&collection("things", &fields, record("plain")), &none).unwrap();
+    assert!(is_read("things", "plain"));
     // Without a check of the characters, this would read `plain` under another name.
     assert!(!is_read("things", "x = plain"));
     for name in ["select", "from", "Select", "FROM", "where"] {
-        db.write(&collection(name, &fields, record()), &none).unwrap();
+        db.write(&collection(name, &fields, record("plain")), &none).unwrap();
         assert_eq!(is_read(name, "plain"), name == "where", "{name}");
     }
 }
