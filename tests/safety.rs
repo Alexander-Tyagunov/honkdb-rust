@@ -443,17 +443,22 @@ fn a_wrong_frame_is_refused() {
 
 #[test]
 fn an_error_with_a_wrong_frame_tells_nothing() {
-    let changes: [fn(&Request, Reply) -> Reply; 4] = [
-        |_, reply| reply.with("Content-Length", "1").with("Content-Length", "1"),
-        |_, reply| reply.with("Transfer-Encoding", "gzip"),
-        |_, reply| reply.with("Content-Length", "70000"),
+    type Case = (fn(&Request, Reply) -> Reply, Option<&'static str>);
+    let changes: [Case; 4] = [
+        (|_, reply| reply.with("Content-Length", "1").with("Content-Length", "1"), None),
+        (|_, reply| reply.with("Transfer-Encoding", "gzip"), None),
+        // This is over the limit of the client for an error.
+        (|_, reply| reply.with("Content-Length", "70000"), Some("answer_too_large")),
         // Without a length, only the end of the connection would end the answer.
-        |request, reply| {
-            let text = String::from_utf8(reply.bytes()).unwrap();
-            Reply::raw(request, text.replacen("Content-Length", "X", 1))
-        },
+        (
+            |request, reply| {
+                let text = String::from_utf8(reply.bytes()).unwrap();
+                Reply::raw(request, text.replacen("Content-Length", "X", 1))
+            },
+            None,
+        ),
     ];
-    for change in changes {
+    for (change, code) in changes {
         let server =
             Server::start(move |request| change(request, Reply::error(request, 409, "not_unique")));
         let db = server.client();
@@ -461,7 +466,7 @@ fn an_error_with_a_wrong_frame_tells_nothing() {
             (query(&db).unwrap_err(), Kind::Protocol),
             (write(&db).unwrap_err(), Kind::UnknownOutcome),
         ] {
-            assert_eq!((error.kind(), error.status(), error.code()), (kind, None, None));
+            assert_eq!((error.kind(), error.status(), error.code()), (kind, None, code));
         }
         assert_eq!((server.requests().len(), server.connections()), (2, 2));
     }

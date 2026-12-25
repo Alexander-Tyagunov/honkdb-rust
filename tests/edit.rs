@@ -103,7 +103,8 @@ fn edit_sends_back_the_exact_text_that_it_read() {
     let options = WriteOptions::new().reason("test");
     let saved = server.client().edit("bills", 7, &names, &options, |record| {
         assert_eq!(record.len(), fields.len());
-        assert_eq!(record.get("b").unwrap().as_decimal().unwrap().as_str(), "24.50");
+        // The function gets the shortest text of the number, and the server gets the one that it sent.
+        assert_eq!(record.get("b").unwrap().as_decimal().unwrap().as_str(), "24.5");
         assert_eq!(record.get("h"), Some(&Value::Int(3)));
         assert_eq!(record.get("id"), None);
         Record::from([("j", false.into())])

@@ -243,8 +243,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ```
 
 A file can have at most 25 MiB. `upload_file` saves a file in a record that exists. In a `write`, the whole
-request with its files can have at most 4 MiB. A server with less than 512 MiB of memory takes at most 1 MiB, and
-refuses more with the code `request_too_large`.
+request with its files can have at most 4 MiB, and 200,000 values in its JSON. A server with less than 512 MiB of memory
+takes at most 1 MiB and 120,000 values. It refuses more with the code `request_too_large`.
 
 The changes of one `write` can read and write at most 128 MiB of records, and the server starts no new change after
 30 s. For more than that, it gives the code `write_too_large`, and nothing is saved. Then send fewer changes in one
