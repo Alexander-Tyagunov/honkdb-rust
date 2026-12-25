@@ -194,13 +194,28 @@ impl<'a> Object<'a> {
     }
 }
 
+/// Returns the body of an answer when it is JSON.
+fn read_json(body: &Body) -> Option<Raw<'_>> {
+    let text = std::str::from_utf8(&body.bytes).ok()?;
+    scan::is_json(text, MAX_ANSWER_DEPTH, &body.clock).then(|| Raw::new(text, &body.clock))
+}
+
 /// Reads the body of an answer, as [`read_object`] does.
 pub(crate) fn read_answer<'a>(body: &'a Body, open: &[&str]) -> Option<Object<'a>> {
-    let text = std::str::from_utf8(&body.bytes).ok()?;
-    if !scan::is_json(text, MAX_ANSWER_DEPTH, &body.clock) {
-        return None;
-    }
-    read_object(Raw::new(text, &body.clock), open)
+    read_object(read_json(body)?, open)
+}
+
+/// Reads one member of an answer, and looks at no other one. The inner value is `None` when the member is missing or
+/// null. As in [`read_object`], it is an error when the name is there twice or in another form.
+pub(crate) fn read_member<'a>(body: &'a Body, name: &str) -> Option<Option<Raw<'a>>> {
+    let mut found = None;
+    let is_valid = read_json(body)?.members(|other, value| {
+        if other == name {
+            return found.replace(value).is_none();
+        }
+        !is_other_form(&other) || fold(&other) != name
+    });
+    is_valid.then_some(found.filter(|raw| raw.text != "null"))
 }
 
 /// Reads an object of the API. A name that is there twice at any level, or a known name in another form
@@ -226,21 +241,21 @@ pub(crate) fn read_object<'a>(raw: Raw<'a>, open: &[&str]) -> Option<Object<'a>>
 /// Finds a problem with the names in an answer that the client refused already. It also looks into the JSON
 /// values of a user, so it is not a check of a good answer.
 pub(crate) fn wrong_names(body: &Body) -> Option<Names> {
-    let text = std::str::from_utf8(&body.bytes).ok()?;
-    if !scan::is_json(text, MAX_ANSWER_DEPTH, &body.clock) {
-        return None;
-    }
-    Raw::new(text, &body.clock).check_names().filter(|names| *names != Names::Good)
+    read_json(body)?.check_names().filter(|names| *names != Names::Good)
 }
 
-/// Finds a known name with other letters. Two steps also find letters such as U+017F, which is an "s".
+/// Finds a known name with other letters.
 fn is_other_form(name: &str) -> bool {
     let is_usual = name.bytes().all(|c| c.is_ascii_lowercase() || c == b'_');
     if is_usual || name.len() > 64 {
         return false;
     }
-    let folded = name.to_uppercase().to_lowercase();
-    API_NAMES.contains(&folded.as_str())
+    API_NAMES.contains(&fold(name).as_str())
+}
+
+/// Makes all letters small. Two steps also find letters such as U+017F, which is an "s".
+fn fold(name: &str) -> String {
+    name.to_uppercase().to_lowercase()
 }
 
 /// Reads an array with at most `max` items. A missing array is an error.

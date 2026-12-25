@@ -8,7 +8,7 @@ use crate::answer::{self, Found, WriteResult};
 use crate::client::Client;
 use crate::error::{Error, Kind};
 use crate::moment::Limit;
-use crate::request::{self, Change, Query, WriteOptions};
+use crate::request::{self, Change, Query, Sent, WriteOptions};
 use crate::transport::Call;
 use crate::value::Record;
 
@@ -155,10 +155,11 @@ impl Client {
         options: &WriteOptions,
         limit: Limit,
     ) -> Result<WriteResult, Error> {
-        let body = request::write_body(&[change], options, false)?;
+        let changes = [change];
+        let body = request::write_body(&changes, options, false)?;
         self.time_left(limit)?;
         // An earlier run can have sent a write, so "nothing was sent" is not enough.
-        self.save(OP, &body, 1, limit).map_err(Error::nothing_saved)
+        self.save(OP, &body, Sent::new(&changes), limit).map_err(Error::nothing_saved)
     }
 
     /// Two clients that met one time must not meet again.

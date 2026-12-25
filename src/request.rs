@@ -218,6 +218,20 @@ impl fmt::Debug for Param {
 
 const ADD_FIELDS: &str = "add_fields";
 
+/// What the reader of an answer must know about the changes of its request.
+#[derive(Clone, Copy)]
+pub(crate) struct Sent {
+    pub changes: usize,
+    pub adds_fields: bool,
+}
+
+impl Sent {
+    pub fn new(changes: &[Change]) -> Self {
+        let adds_fields = changes.iter().any(|change| change.op == ADD_FIELDS);
+        Sent { changes: changes.len(), adds_fields }
+    }
+}
+
 /// One operation of a write.
 #[derive(Clone)]
 #[must_use]
@@ -289,8 +303,9 @@ impl Change {
     /// let add = Change::add_fields("bills", vec![country])
     ///     .fill(Record::from([("country", "DE".into())]));
     /// let plan = db.dry_run(&[add], &WriteOptions::new())?;
-    /// for field in &plan.added_fields {
-    ///     println!("{} of {} records get a value", field.field, field.filled);
+    /// match &plan.added_fields {
+    ///     Some(fields) => println!("{} new fields", fields.len()),
+    ///     None => println!("the server did not tell the new fields"),
     /// }
     /// # Ok(())
     /// # }

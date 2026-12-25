@@ -68,7 +68,9 @@ fn new_fields_and_the_roles_that_can_use_them() {
     let roles = |db: &Client, change: Change| {
         let plan = db.dry_run(&[change], &none).unwrap();
         assert!(plan.other.is_empty(), "{plan:?}");
-        let [added] = plan.added_fields.as_slice() else { panic!("there is not one field") };
+        let [added] = plan.added_fields.as_deref().unwrap() else {
+            panic!("there is not one field")
+        };
         (added.visible_to_roles.clone(), added.writable_by_roles.clone())
     };
     assert_eq!(roles(&admin, country()), (own.clone(), own.clone()));

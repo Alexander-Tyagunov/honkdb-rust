@@ -13,7 +13,7 @@ use crate::error::{Error, Kind};
 use crate::files::{self, ExpectedFile, File, FileHash, FilePlace, NewFile};
 use crate::json::Body;
 use crate::options::{self, Options};
-use crate::request::{self, Change, Query, WriteOptions};
+use crate::request::{self, Change, Query, Sent, WriteOptions};
 use crate::transport::{Answer, Call, JSON, Transport};
 use crate::write::Support;
 
@@ -98,7 +98,7 @@ impl Client {
     pub fn write(&self, changes: &[Change], options: &WriteOptions) -> Result<WriteResult, Error> {
         let limit = self.transport.start(self.call);
         let body = request::write_body(changes, options, false)?;
-        self.save("write", &body, changes.len(), limit)
+        self.save("write", &body, Sent::new(changes), limit)
     }
 
     /// Checks the changes and shows what they would do. It saves nothing.
@@ -114,7 +114,7 @@ impl Client {
             let error = Error::wrong_answer(call.op, &answer.body);
             return Err(if error.kind() == Kind::Timeout { error } else { error.unknown() });
         }
-        self.read(&call, answer, answer::read_dry_run)
+        self.read(&call, answer, |body, id| answer::read_dry_run(body, id, Sent::new(changes)))
     }
 
     /// Shows who changed what. It needs a token with the role `write`.
@@ -366,6 +366,8 @@ mod tests {
         (Client::new(&url, "test-only-token").unwrap(), server)
     }
 
+    const ONE: Sent = Sent { changes: 1, adds_fields: false };
+
     #[test]
     fn the_time_of_a_call_also_ends_in_the_reader() {
         // The answer comes in time, and the reader starts when the time is over.
@@ -382,7 +384,7 @@ mod tests {
             let error = db
                 .read(&call, answer, |body, id| {
                     thread::sleep(limit);
-                    answer::read_write(body, id, 1)
+                    answer::read_write(body, id, ONE)
                 })
                 .unwrap_err();
             assert_eq!((error.kind(), error.code()), (kind, None));
@@ -393,7 +395,7 @@ mod tests {
         let limit = Duration::from_secs(600);
         let call = Call { limit, wants: JSON, ..db.get("test", "/v1/test") };
         let answer = db.transport.send(&call).unwrap();
-        let saved = db.read(&call, answer, |body, id| answer::read_write(body, id, 1)).unwrap();
+        let saved = db.read(&call, answer, |body, id| answer::read_write(body, id, ONE)).unwrap();
         assert_eq!(saved.change, Some(7), "the same answer is good when there is time");
         drop(db);
         assert_eq!(server.join().unwrap(), 0);

@@ -9,6 +9,7 @@ use crate::Timestamp;
 use crate::error::Error;
 use crate::files::FileInfo;
 use crate::json::{self, Body, Object, Raw};
+use crate::request::Sent;
 use crate::value::{Decimal, Json, Record, Value, is_digits};
 
 // These limits stop an answer whose many small values need far more memory than its bytes. The server gives
@@ -121,8 +122,9 @@ pub struct WriteResult {
     pub defaults: Vec<Defaults>,
     /// Is true when some defaults are missing here, because there are too many.
     pub are_defaults_cut: bool,
-    /// The fields that [`Change::add_fields`](crate::Change::add_fields) added. `None` means "not told", which is
-    /// so when `replayed` is true. It does not mean that nothing was added.
+    /// The fields that [`Change::add_fields`](crate::Change::add_fields) added. `None` means "not told", and not that
+    /// nothing was added. This is so when `replayed` is true, and when the write has `add_fields` but the answer has no
+    /// list of the fields.
     pub added_fields: Option<Vec<AddedField>>,
     /// The new links that break queries, see [`SecondLink`]. `None` means "not told", as for `added_fields`.
     pub second_links: Option<Vec<SecondLink>>,
@@ -287,10 +289,11 @@ pub struct DryRunResult {
     /// The number of records that are not in `records`.
     pub more: i64,
     /// The fields that [`Change::add_fields`](crate::Change::add_fields) would add, and which roles of the
-    /// database could use them.
-    pub added_fields: Vec<AddedField>,
-    /// The new links that would break queries, see [`SecondLink`].
-    pub second_links: Vec<SecondLink>,
+    /// database could use them. `None` means "not told": the request has `add_fields`, but the answer has no list of
+    /// the fields.
+    pub added_fields: Option<Vec<AddedField>>,
+    /// The new links that would break queries, see [`SecondLink`]. `None` means "not told", as for `added_fields`.
+    pub second_links: Option<Vec<SecondLink>>,
     /// The triggers that ran, as JSON.
     pub triggers: Option<Json>,
     /// The members of the answer that this version does not read, as [`WriteResult::other`].
@@ -524,11 +527,31 @@ fn read_row(raw: Raw<'_>, types: &[Type]) -> Option<Vec<Value>> {
     (is_valid && row.len() == types.len()).then_some(row)
 }
 
-/// Reads the answer to a write with this number of changes.
+/// The new fields and the second links. Each one is `None` when the answer does not tell it.
+type NewParts = (Option<Vec<AddedField>>, Option<Vec<SecondLink>>);
+
+/// Decides what a missing list means. The server leaves out an empty one, but the stored answer to an earlier request
+/// has none of them. After `add_fields`, an answer without the new fields says nothing about the links either.
+fn read_new_parts(
+    records: &mut RecordReader,
+    answer: &Object<'_>,
+    is_replayed: bool,
+    adds_fields: bool,
+) -> Option<NewParts> {
+    let fields = records.told(answer.get("added_fields"), RecordReader::added_field)?;
+    let links = records.told(answer.get("second_links"), RecordReader::second_link)?;
+    if adds_fields && fields.is_none() {
+        return Some((None, None));
+    }
+    let is_empty = !is_replayed;
+    Some((fields.or_else(|| is_empty.then(Vec::new)), links.or_else(|| is_empty.then(Vec::new))))
+}
+
+/// Reads the answer to a write with these changes.
 pub(crate) fn read_write(
     body: &Body,
     request_id: Option<String>,
-    changes: usize,
+    sent: Sent,
 ) -> Option<WriteResult> {
     let answer = json::read_answer(body, &["defaults"])?;
     if !answer.flag("committed")? {
@@ -536,28 +559,27 @@ pub(crate) fn read_write(
     }
     let mut records = RecordReader::new(&answer)?;
     let defaults = match answer.get("defaults") {
-        Some(raw) => json::list(Some(raw), changes, |raw| records.defaults(raw))?,
+        Some(raw) => json::list(Some(raw), sent.changes, |raw| records.defaults(raw))?,
         None => Vec::new(),
     };
     let is_complete = match answer.get("defaults_complete") {
         Some(raw) => raw.text.parse().ok()?,
         None => true,
     };
-    let added_fields = records.told(answer.get("added_fields"), RecordReader::added_field)?;
-    let second_links = records.told(answer.get("second_links"), RecordReader::second_link)?;
+    let (added_fields, second_links) =
+        read_new_parts(&mut records, &answer, body.is_replayed, sent.adds_fields)?;
     // Only the stored answer to an earlier request can have "0", which means "no id".
     let new_id = |raw: Raw<'_>| {
         let is_none = body.is_replayed && raw.read_text()? == "0";
         if is_none { Some(None) } else { read_id(raw).map(Some) }
     };
     Some(WriteResult {
-        inserted_ids: json::list(answer.get("inserted_ids"), changes, new_id)?,
+        inserted_ids: json::list(answer.get("inserted_ids"), sent.changes, new_id)?,
         change: answer.optional("change", Object::count)?,
         defaults,
         are_defaults_cut: !is_complete,
-        // The stored answer leaves these out, so there they are not known.
-        added_fields: added_fields.or_else(|| (!body.is_replayed).then(Vec::new)),
-        second_links: second_links.or_else(|| (!body.is_replayed).then(Vec::new)),
+        added_fields,
+        second_links,
         triggers: answer.get("triggers").map(Json::from_answer),
         replayed: body.is_replayed,
         other: read_other(body, WRITE_MEMBERS)?,
@@ -591,17 +613,17 @@ pub(crate) fn read_info(body: &Body, request_id: Option<String>) -> Option<Serve
         Some(raw) => json::limited_list(Some(raw), MAX_ENTRIES, "entries", text)?,
         None => Vec::new(),
     };
-    let (version, key_life) = (answer.text("version")?, key_life(&answer)?);
+    let (version, key_life) = (answer.text("version")?, key_life(answer.get("idempotency"))?);
     Some(ServerInfo { version, schema_changes, key_life, request_id })
 }
 
-/// Reads how long the server keeps the key of a write. The inner value is `None` when it has no keys.
+/// Reads how long the server keeps the key of a write, and nothing else. The inner value is `None` when it has no keys.
 pub(crate) fn read_key_life(body: &Body) -> Option<Option<Duration>> {
-    key_life(&json::read_answer(body, &[])?)
+    key_life(json::read_member(body, "idempotency")?)
 }
 
-fn key_life(answer: &Object<'_>) -> Option<Option<Duration>> {
-    let seconds = match answer.get("idempotency") {
+fn key_life(idempotency: Option<Raw<'_>>) -> Option<Option<Duration>> {
+    let seconds = match idempotency {
         Some(raw) => json::read_object(raw, &[])?.optional("seconds", Object::count)?,
         None => None,
     };
@@ -618,20 +640,22 @@ pub(crate) fn is_dry_run(body: &Body) -> bool {
     })
 }
 
-pub(crate) fn read_dry_run(body: &Body, request_id: Option<String>) -> Option<DryRunResult> {
+pub(crate) fn read_dry_run(
+    body: &Body,
+    request_id: Option<String>,
+    sent: Sent,
+) -> Option<DryRunResult> {
     let answer = json::read_answer(body, &["records"])?;
     let mut records = RecordReader::new(&answer)?;
+    let (added_fields, second_links) =
+        read_new_parts(&mut records, &answer, body.is_replayed, sent.adds_fields)?;
     Some(DryRunResult {
         records: json::limited_list(answer.get("records"), MAX_ENTRIES, "entries", |raw| {
             records.change(raw)
         })?,
         more: answer.count("more")?,
-        added_fields: records
-            .told(answer.get("added_fields"), RecordReader::added_field)?
-            .unwrap_or_default(),
-        second_links: records
-            .told(answer.get("second_links"), RecordReader::second_link)?
-            .unwrap_or_default(),
+        added_fields,
+        second_links,
         triggers: answer.get("triggers").map(Json::from_answer),
         other: read_other(body, DRY_RUN_MEMBERS)?,
         request_id,

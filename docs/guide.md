@@ -215,7 +215,10 @@ let country = Record::from([("name", "country".into()), ("type", "string".into()
 let add = Change::add_fields("bills", vec![country])
     .fill(Record::from([("country", "DE".into())]));
 let plan = db.dry_run(&[add.clone()], &WriteOptions::new())?;
-for field in &plan.added_fields {
+let Some(fields) = &plan.added_fields else {
+    return Err("the server did not tell the new fields".into());
+};
+for field in fields {
     println!("{}: {} records get a value", field.field, field.filled);
 }
 db.write(&[add], &WriteOptions::new())?;
@@ -244,9 +247,12 @@ never sets the option. Another `fill`, or a field without `required`, does not h
 has each new link that does this, and `use_instead` has the condition that finds the same as before, such as
 `has(orders.product)`. A dry run shows this before you save the field.
 
-`saved.added_fields` and `saved.second_links` are empty when the write added nothing. **They are `None` when
-`saved.replayed` is true. This means "not told", and not that nothing was added.** See
-[Send a write again](#send-a-write-again).
+`added_fields` and `second_links` are empty when nothing was added. **`None` means "not told", and not that nothing was
+added.** Both are `None` in these cases:
+
+- `saved.replayed` is true, see [Send a write again](#send-a-write-again).
+- The write or the dry run has `add_fields`, but the answer has no `added_fields`. This is not an error, because the
+  write can be saved. Look at the collection with `db.describe()`.
 
 ### Unknown outcome
 
@@ -278,7 +284,7 @@ write can be saved twice.
 
 - The client sends one more request before the first write, and again after 10 minutes: it asks the server if it has
   keys. When this request fails, the write is not sent. A server without keys gets the write without a key and only
-  one time.
+  one time. The client reads only this part of the answer, so another part that it does not understand changes nothing.
 - The client sends a write again only when the connection broke, the answer was cut, or the answer did not have the
   right check value, for example a `502` of a proxy. It makes at most 3 tries, each on a new connection, with a short
   random wait. The time limit of the call holds for all of it, so a slow answer gets no second try.

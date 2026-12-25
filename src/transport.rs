@@ -531,6 +531,26 @@ mod tests {
         }
     }
 
+    /// `conformance/SOURCE` tells the commit of this list. The contract says that only a 500 can have saved a write.
+    #[test]
+    fn the_client_knows_each_code_of_the_contract_and_no_other_one() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/conformance/openapi.yaml");
+        let contract = std::fs::read_to_string(path).unwrap();
+        let (_, lines) = contract.split_once(" x-known-codes:\n").unwrap();
+        let mut wanted = Vec::new();
+        for line in lines.lines().take_while(|line| line.trim_start().starts_with('"')) {
+            let (status, codes) = line.trim().split_once(": [").unwrap();
+            let codes = codes.trim_end_matches(']').split(", ");
+            if status == "\"500\"" {
+                assert!(codes.eq(["internal"]));
+            } else {
+                wanted.extend(codes);
+            }
+        }
+        wanted.sort_unstable();
+        assert_eq!(NOTHING_SAVED, wanted);
+    }
+
     #[test]
     fn a_key_needs_random_numbers() {
         let address = Address::parse("http://127.0.0.1:1").unwrap();

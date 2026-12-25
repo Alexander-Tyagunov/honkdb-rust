@@ -351,8 +351,38 @@ fn a_server_without_keys_gets_no_key_and_no_second_try() {
 }
 
 #[test]
+fn only_the_part_about_keys_decides_how_a_write_is_sent() {
+    for strange in [
+        r#""schema_changes":"add_fields""#,
+        r#""schema_changes":[1,null]"#,
+        r#""schema_changes":[],"schema_changes":["add_fields"]"#,
+        r#""Schema_Changes":{}"#,
+        r#""version":1"#,
+        r#""token":{"name":"a","name":"b"}"#,
+        r#""limits":null,"later":[{}]"#,
+    ] {
+        let answer = format!(r#"{{{strange},"idempotency":{{"seconds":3600}}}}"#);
+        let server = start_with(
+            move |request, _| Reply::json(request, answer.clone()),
+            |request, write| if write == 1 { Reply::nothing(request) } else { kept(request, "[]") },
+        );
+        let db = client(&server);
+        assert!(write(&db).unwrap().replayed, "{strange}");
+        let writes = requests(&server, "/v1/write");
+        assert_eq!(writes.len(), 2, "{strange}");
+        assert!(writes[0].header(KEY).is_some(), "{strange}");
+        assert_eq!(writes[0].header(KEY), writes[1].header(KEY), "{strange}");
+        assert_eq!(writes[0].body, writes[1].body, "{strange}");
+        if strange.contains("chema") {
+            // Only this call reads the rest.
+            assert_eq!(db.info().unwrap_err().kind(), Kind::Protocol, "{strange}");
+        }
+    }
+}
+
+#[test]
 fn nothing_is_sent_when_the_question_about_keys_fails() {
-    let answers: [(&str, Answer, Kind); 9] = [
+    let answers: [(&str, Answer, Kind); 11] = [
         ("no answer", Reply::nothing, Kind::Connection),
         ("a failure", |request| Reply::error(request, 500, "internal"), Kind::Server),
         ("a wrong token", |request| Reply::error(request, 401, "unauthorized"), Kind::Auth),
@@ -360,6 +390,16 @@ fn nothing_is_sent_when_the_question_about_keys_fails() {
         ("no JSON", |request| Reply::json(request, "{"), Kind::Protocol),
         ("another type", |request| info(request, "3600"), Kind::Protocol),
         ("a wrong time", |request| info(request, r#"{"seconds":-1}"#), Kind::Protocol),
+        (
+            "two times",
+            |request| info(request, r#"{"seconds":3600},"idempotency":null"#),
+            Kind::Protocol,
+        ),
+        (
+            "another form of the name",
+            |request| Reply::json(request, r#"{"Idempotency":{"seconds":3600}}"#),
+            Kind::Protocol,
+        ),
         ("no check", |request| hour(request).without(CHECK), Kind::Protocol),
         // Without the check, it does not tell that the route is missing.
         (

@@ -153,7 +153,7 @@ fn a_dry_run_tells_the_roles_in_each_form() {
             r#"{{"collection":"bills","field":"country","filled":0,"visible_to_roles":{visible},"writable_by_roles":{writable}}}"#
         );
         dry_run(with(DRY, &format!(r#""added_fields":[{field}]"#)))
-            .map(|mut result| result.added_fields.remove(0))
+            .map(|result| result.added_fields.unwrap().remove(0))
     };
     for (visible, writable, wanted, can_read) in [
         (r#"["anna","own"]"#, "[]", (names(&["anna", "own"]), names(&[])), true),
@@ -176,21 +176,52 @@ fn a_dry_run_tells_the_roles_in_each_form() {
     }
 }
 
+/// What a write and a dry run of these changes tell about the new fields and the second links: the lengths of the
+/// lists, or `None` for "not told".
+fn told(changes: &[Change], members: &str) -> [(Option<usize>, Option<usize>); 2] {
+    let answer = |text: &str| if members.is_empty() { text.into() } else { with(text, members) };
+    let options = WriteOptions::new();
+    let saved = Server::with_json(answer(SAVED)).client().write(changes, &options).unwrap();
+    let plan = Server::with_json(answer(DRY)).client().dry_run(changes, &options).unwrap();
+    [
+        (saved.added_fields.map(|all| all.len()), saved.second_links.map(|all| all.len())),
+        (plan.added_fields.map(|all| all.len()), plan.second_links.map(|all| all.len())),
+    ]
+}
+
 #[test]
-fn an_older_server_adds_no_fields() {
-    let result = write(SAVED).unwrap();
-    assert_eq!((result.added_fields, result.second_links), (Some(vec![]), Some(vec![])));
-    let result = dry_run(DRY).unwrap();
-    assert!(result.added_fields.is_empty() && result.second_links.is_empty());
+fn new_fields_that_the_answer_leaves_out_are_not_told() {
+    let raw = Change::operation(
+        "add_fields",
+        [("collection", "bills".into()), ("fields", vec![field("country")].into())],
+    );
+    let other = || Change::delete("bills", 1);
+    let fields = r#""added_fields":[{"collection":"bills","field":"country","filled":0}]"#;
+    let links = r#""second_links":[{"collection":"bills","field":"payer","target":"customers","use":"has(bills.customer)"}]"#;
+    for changes in [vec![add()], vec![raw], vec![other(), add(), other()]] {
+        for missing in ["", r#""added_fields":null"#, r#""second_links":[]"#, links] {
+            assert_eq!(told(&changes, missing), [(None, None); 2], "{missing}");
+        }
+        assert_eq!(told(&changes, r#""added_fields":[]"#), [(Some(0), Some(0)); 2]);
+        assert_eq!(told(&changes, fields), [(Some(1), Some(0)); 2]);
+        assert_eq!(told(&changes, &format!("{fields},{links}")), [(Some(1), Some(1)); 2]);
+    }
+    // Without add_fields, there is nothing to tell.
+    let create = Change::operation("create_collection", [("collection", "add_fields".into())]);
+    for changes in [vec![other()], vec![create], vec![]] {
+        assert_eq!(told(&changes, ""), [(Some(0), Some(0)); 2]);
+    }
 }
 
 #[test]
 fn a_repeated_answer_does_not_tell_the_new_fields() {
     let server =
         Server::start(|request| Reply::json(request, SAVED).with("Lobster-Replayed", "yes"));
-    let result = server.client().write(&[add()], &WriteOptions::new()).unwrap();
-    assert!(result.replayed);
-    assert_eq!((result.added_fields, result.second_links), (None, None));
+    for change in [add(), Change::delete("bills", 1)] {
+        let result = server.client().write(&[change], &WriteOptions::new()).unwrap();
+        assert!(result.replayed);
+        assert_eq!((result.added_fields, result.second_links), (None, None));
+    }
 }
 
 #[test]

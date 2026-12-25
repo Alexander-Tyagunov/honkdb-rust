@@ -36,7 +36,7 @@ The engine marks these parts as drafts, so their form can still change. An older
 | Part of the client | With an older server |
 | --- | --- |
 | `Change::add_fields` | the server refuses the write. `schema_changes` of `Client::info` is empty |
-| `added_fields` and `second_links` | empty |
+| `added_fields` and `second_links` | empty. `None` after `add_fields`, when the answer has no `added_fields` |
 | `File::sha256` and `FileInfo::sha256` | `None`, and a download is not compared with a hash |
 | `Client::upload_file_expecting` | the server refuses the upload, and saves nothing |
 | the hash of a file in `Change::expected` | the server refuses the write |

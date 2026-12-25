@@ -16,8 +16,8 @@
 - `Options::write_keys` gives each `write` and each run of `edit` its own key, so that the client can safely send it
   again after a lost answer. It is off without the option.
 - `Change::add_fields` adds fields to a collection that exists, with `fill` and `roles_can_use`. The results of `write`
-  and `dry_run` have `added_fields` and `second_links`. The kind of error `RolesCanUse` tells that a person must decide
-  first.
+  and `dry_run` have `added_fields` and `second_links`, with `None` for "not told". The kind of error
+  `RolesCanUse` tells that a person must decide first.
 - `File` and `FileInfo` have `sha256`. A download with another hash than the one of the server is an error with the code
   `file_hash_mismatch`.
 - `upload_file_expecting` saves a file only when the field has the expected file or no file. `Change::expected` accepts

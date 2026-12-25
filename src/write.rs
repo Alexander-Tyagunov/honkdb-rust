@@ -7,6 +7,7 @@ use crate::client::Client;
 use crate::error::{Error, Kind};
 use crate::key::WriteKey;
 use crate::moment::{Limit, Moment};
+use crate::request::Sent;
 use crate::transport::{Call, JSON, MAX_ATTEMPTS};
 
 /// How long the client uses an answer of the server about keys.
@@ -21,16 +22,16 @@ impl Client {
         &self,
         op: &'static str,
         body: &str,
-        changes: usize,
+        sent: Sent,
         limit: Limit,
     ) -> Result<WriteResult, Error> {
         let call = self.post(op, "/v1/write", body);
         let life = if self.has_write_keys { self.key_life(op, limit)? } else { None };
         let Some(life) = life else {
-            return self.try_save(&call, changes, limit, false).map_err(|(error, _)| error);
+            return self.try_save(&call, sent, limit, false).map_err(|(error, _)| error);
         };
         let mut key = self.transport.new_key(op, life)?;
-        let first = match self.try_save(&call.with_key(&key), changes, limit, false) {
+        let first = match self.try_save(&call.with_key(&key), sent, limit, false) {
             Ok(saved) => return Ok(saved),
             Err((error, false)) => return Err(error),
             Err((error, true)) => error,
@@ -45,7 +46,7 @@ impl Client {
             // and the keys are in the file.
             let Ok(Some(life)) = self.ask_key_life(op, limit) else { break };
             key.shorten(life);
-            match self.try_save(&call.with_key(&key), changes, limit, true) {
+            match self.try_save(&call.with_key(&key), sent, limit, true) {
                 Ok(saved) => return Ok(saved),
                 Err((_, true)) => {}
                 Err((_, false)) => break,
@@ -58,13 +59,13 @@ impl Client {
     fn try_save(
         &self,
         call: &Call<'_>,
-        changes: usize,
+        sent: Sent,
         limit: Limit,
         is_repeat: bool,
     ) -> Result<WriteResult, (Error, bool)> {
-        let sent = self.transport.once(call, limit, is_repeat);
-        let answer = sent.map_err(|failure| (failure.error, failure.is_lost))?;
-        self.read(call, answer, |body, id| answer::read_write(body, id, changes))
+        let answer = self.transport.once(call, limit, is_repeat);
+        let answer = answer.map_err(|failure| (failure.error, failure.is_lost))?;
+        self.read(call, answer, |body, id| answer::read_write(body, id, sent))
             .map_err(|error| (error, false))
     }
 
@@ -79,7 +80,8 @@ impl Client {
         }
     }
 
-    /// Asks the server, and keeps its answer. It never keeps a failure.
+    /// Asks the server, and keeps its answer. It never keeps a failure. It reads only the part about keys, so the
+    /// other members of the answer cannot stop a write.
     fn ask_key_life(&self, op: &'static str, limit: Limit) -> Result<Option<Duration>, Error> {
         let asked = self.transport.clocks.now();
         let call = Call { wants: JSON, can_repeat: true, ..self.get(op, "/v1/info") };

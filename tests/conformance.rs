@@ -597,7 +597,11 @@ fn send(db: &Client, case: &Json) -> Result<Json, Error> {
                     "records": records.collect::<Vec<_>>(),
                     "more": result.more,
                 });
-                show_schema(&mut shown, &result.added_fields, &result.second_links);
+                show_schema(
+                    &mut shown,
+                    &result.added_fields.unwrap(),
+                    &result.second_links.unwrap(),
+                );
                 assert!(result.other.is_empty(), "{}: {result:?}", name(case));
                 return Ok(shown);
             }
@@ -1221,7 +1225,7 @@ fn known_codes() -> Vec<(u16, String)> {
     found
 }
 
-/// The client has its own list of these codes. A code that is only in one of the two lists fails here.
+/// A test in `src/transport.rs` compares the list of the client with these codes. This one looks at the errors.
 #[test]
 fn only_a_code_of_the_contract_tells_that_nothing_was_saved() {
     let write = |status: u16, code: String| {
