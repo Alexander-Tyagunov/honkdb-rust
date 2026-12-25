@@ -56,6 +56,9 @@ The client refuses the id 0 and an id with a zero in front before it sends them,
 Only a `HistoryRequest` can have the id 0, and the server finds nothing for it. So 11 shared cases do not run with a
 server. `OWN_ID` in `tests/conformance.rs` has their names, and a test shows that the client refuses each of them.
 
+The client does not look for an id inside a `Json` object that you pass to `Change::operation` as `record` or
+`expected`. The server checks it.
+
 ### Expected values
 
 The client refuses an `expected` without a field, and null in its place, before it sends it. So 7 shared cases do
