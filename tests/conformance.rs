@@ -599,8 +599,8 @@ fn send(db: &Client, case: &Json) -> Result<Json, Error> {
                 });
                 show_schema(
                     &mut shown,
-                    &result.added_fields.unwrap(),
-                    &result.second_links.unwrap(),
+                    result.added_fields.as_deref().unwrap(),
+                    result.second_links.as_deref().unwrap(),
                 );
                 assert!(result.other.is_empty(), "{}: {result:?}", name(case));
                 return Ok(shown);
@@ -663,8 +663,8 @@ fn send(db: &Client, case: &Json) -> Result<Json, Error> {
             }))
         }
         ("PUT", "/v1/file") => {
-            let name = decode(header(case, "Lobster-File-Name").unwrap());
-            let mut file = NewFile::new(name, joined_parts(case));
+            let file_name = decode(header(case, "Lobster-File-Name").unwrap());
+            let mut file = NewFile::new(file_name, joined_parts(case));
             file.media_type = header(case, "Content-Type").map(str::to_owned);
             let expected = match expected {
                 None => return db.upload_file(&place(), &file).map(shown_change),
