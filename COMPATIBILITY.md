@@ -22,9 +22,8 @@ The last complete run of the tests was with this version of LobsterDB:
 | Shared cases of the API | 1.12, from the same commit |
 
 `conformance/` has an unchanged copy of the shared cases 1.12 and of `openapi.yaml`, from the commit
-`ee6c5cc0e9d56a5d81ddc4c42de4628958a6f6ae848610cf1bf7281753acd209`. `tests/conformance.rs` runs 292 of the 516 cases. It
-lists each of the others with the reason, in most cases because the client has no call for the route or writes the
-header itself.
+`ee6c5cc0e9d56a5d81ddc4c42de4628958a6f6ae848610cf1bf7281753acd209`. `tests/conformance.rs` runs 349 of the 516 cases. It
+lists each of the others with the reason, for example because the client writes the header itself.
 
 ### New fields and hashes of files
 
@@ -65,6 +64,12 @@ without it refuses the calls, and `ServerInfo::memory` is false.
 The client refuses an empty part of a note, null in its place, a vector without a model or a number, and `forget`
 without a version, before it sends them. `OWN_BLANK` and `OWN_VERSION` in `tests/conformance.rs` have the names of these
 shared cases.
+
+### Export and load
+
+The engine marks both as drafts. The version in the first table has them. The client does not send an export with
+`max_rows`, and refuses an empty label of a new record. An answer to a load whose numbers of inserts, updates and
+deletes are not those of the request has an unknown outcome.
 
 ### Codes that the client does not know
 
@@ -208,4 +213,4 @@ In an answer, Rust gives `None` for a part that the server left out. Go gives 0 
 
 When a number is missing that the server must send, such as `more`, Go gives 0, and Rust gives an error.
 
-This client has no public calls for the schema, load, export, metrics, pages and MCP.
+This client has no public calls for metrics, pages and MCP.

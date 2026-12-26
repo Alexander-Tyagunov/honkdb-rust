@@ -12,6 +12,8 @@ use crate::error::Error;
 const CALL_TIMEOUT: Duration = Duration::from_secs(40);
 /// The server gives the bytes of a file 120 s.
 const FILE_TIMEOUT: Duration = Duration::from_secs(150);
+/// The server ends an export after 600 s. Its first bytes can come late, so there is no shorter limit for them.
+const EXPORT_TIMEOUT: Duration = Duration::from_secs(660);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const WRITE_KEYS: bool = false;
 
@@ -23,6 +25,7 @@ const WRITE_KEYS: bool = false;
 pub struct Options {
     pub(crate) call: Duration,
     pub(crate) file: Duration,
+    pub(crate) export: Duration,
     pub(crate) connect: Duration,
     pub(crate) roots: Option<RootCertStore>,
     pub(crate) reuse: bool,
@@ -35,9 +38,10 @@ impl Options {
         Self::default()
     }
 
-    /// Sets the time for each call, with its repetitions. The usual time is 40 s, and 150 s for a file.
+    /// Sets the time for each call, with its repetitions. The usual time is 40 s, 150 s for a file and a load, and 660 s
+    /// for all of an export.
     pub fn timeout(mut self, time: Duration) -> Result<Self, Error> {
-        (self.call, self.file) = (more_than_zero(time)?, time);
+        (self.call, self.file, self.export) = (more_than_zero(time)?, time, time);
         Ok(self)
     }
 
@@ -93,6 +97,7 @@ impl Default for Options {
         Options {
             call: CALL_TIMEOUT,
             file: FILE_TIMEOUT,
+            export: EXPORT_TIMEOUT,
             connect: CONNECT_TIMEOUT,
             roots: None,
             reuse: true,

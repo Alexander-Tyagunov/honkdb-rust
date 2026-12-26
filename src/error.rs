@@ -193,6 +193,11 @@ impl Error {
         self
     }
 
+    pub(crate) fn with_request_id(mut self, request_id: Option<String>) -> Self {
+        self.0.request_id = request_id;
+        self
+    }
+
     /// Makes the error of a write that was sent. It keeps the rest, such as the status.
     pub(crate) fn unknown(mut self) -> Self {
         self.0.kind = Kind::UnknownOutcome;
@@ -338,7 +343,8 @@ impl Error {
         self.0.server.span.clone()
     }
 
-    /// The number of the change that is the reason, starting with 1.
+    /// The number of the change that is the reason, starting with 1. For [`Client::load`](crate::Client::load), it is
+    /// the number of the line. Line 1 is the start of the load, so change 1 is line 2.
     pub fn position(&self) -> Option<usize> {
         self.0.server.position
     }

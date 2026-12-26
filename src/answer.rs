@@ -17,7 +17,7 @@ use crate::value::{Decimal, Json, Record, Value, is_digits};
 // at most 100,000 rows, 1000 entries of a history and 100 records of a dry run.
 const MAX_ROWS: usize = 100_000;
 const MAX_VALUES: usize = 4_000_000;
-const MAX_COLUMNS: usize = 10_000;
+pub(crate) const MAX_COLUMNS: usize = 10_000;
 pub(crate) const MAX_ENTRIES: usize = 10_000;
 /// The most values of records in one answer.
 const MAX_FIELDS: usize = 1_000_000;
@@ -178,7 +178,10 @@ impl fmt::Debug for WriteResult {
 }
 
 /// Ends a summary with the names of the members that this version does not read.
-fn end_with_names(f: &mut fmt::Formatter<'_>, other: &BTreeMap<String, Json>) -> fmt::Result {
+pub(crate) fn end_with_names(
+    f: &mut fmt::Formatter<'_>,
+    other: &BTreeMap<String, Json>,
+) -> fmt::Result {
     if !other.is_empty() {
         f.write_str(", other: ")?;
         f.debug_list().entries(other.keys()).finish()?;
@@ -310,6 +313,11 @@ pub struct ServerInfo {
     /// Tells if the server has agent memory, see [`Client::remember`](crate::Client::remember). It does not tell if
     /// this token can use it.
     pub memory: bool,
+    /// The most bytes of one request, and of one change in [`Client::load`](crate::Client::load).
+    pub request_bytes: Option<usize>,
+    /// The most bytes of one load. A program that divides its data must use this number, and not a fixed one: it
+    /// depends on the memory of the server.
+    pub load_bytes: Option<usize>,
     /// Finds the call in the log of the server.
     pub request_id: Option<String>,
 }
@@ -598,7 +606,7 @@ pub(crate) fn can_be_expected(name: &str) -> bool {
     !matches!(Type::of(name), Type::File | Type::Json | Type::Other)
 }
 
-fn read_row(raw: Raw<'_>, types: &[Type]) -> Option<Vec<Value>> {
+pub(crate) fn read_row(raw: Raw<'_>, types: &[Type]) -> Option<Vec<Value>> {
     let mut row = Vec::with_capacity(types.len());
     let is_valid = raw.items(|raw| {
         types.get(row.len()).and_then(|kind| kind.read(raw)).map(|value| row.push(value)).is_some()
@@ -674,7 +682,7 @@ pub(crate) fn read_write(
 
 /// Returns the members of an answer that are not in `known`. The caller has read the answer already, so the names
 /// are checked.
-fn read_other(body: &Body, known: &[&str]) -> Option<BTreeMap<String, Json>> {
+pub(crate) fn read_other(body: &Body, known: &[&str]) -> Option<BTreeMap<String, Json>> {
     let text = std::str::from_utf8(&body.bytes).ok()?;
     let mut other = BTreeMap::new();
     let is_read = Raw::new(text, &body.clock).members(|name, raw| {
@@ -700,7 +708,22 @@ pub(crate) fn read_info(body: &Body, request_id: Option<String>) -> Option<Serve
     };
     let (version, key_life) = (answer.text("version")?, key_life(answer.get("idempotency"))?);
     let memory = answer.optional("memory", Object::flag)?.unwrap_or(false);
-    Some(ServerInfo { version, schema_changes, key_life, memory, request_id })
+    let (mut request_bytes, mut load_bytes) = (None, None);
+    if let Some(raw) = answer.get("limits") {
+        let limits = json::read_object(raw, &[])?;
+        let size = |limits: &Object<'_>, name: &str| limits.count(name)?.try_into().ok();
+        request_bytes = limits.optional("request_bytes", size)?;
+        load_bytes = limits.optional("load_bytes", size)?;
+    }
+    Some(ServerInfo {
+        version,
+        schema_changes,
+        key_life,
+        memory,
+        request_bytes,
+        load_bytes,
+        request_id,
+    })
 }
 
 /// Reads how long the server keeps the key of a write, and nothing else. The inner value is `None` when it has no keys.
@@ -794,7 +817,7 @@ pub(crate) fn read_backup(body: &Body, request_id: Option<String>) -> Option<Bac
 /// How to read a value that is not null. The form of a value does not tell its type: a float can look
 /// like an integer.
 #[derive(Clone, Copy)]
-enum Type {
+pub(crate) enum Type {
     Int,
     Link,
     Float,
@@ -811,7 +834,7 @@ enum Type {
 }
 
 impl Type {
-    fn of(name: &str) -> Self {
+    pub fn of(name: &str) -> Self {
         match name.split(' ').next().unwrap_or_default() {
             "int" => Type::Int,
             "link" => Type::Link,

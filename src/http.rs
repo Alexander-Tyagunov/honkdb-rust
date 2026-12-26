@@ -83,6 +83,29 @@ pub(crate) enum Length {
     Chunked,
 }
 
+/// The place in a body that the client reads line by line.
+pub(crate) struct Place {
+    /// The bytes until the end of the part.
+    left: usize,
+    next: Next,
+}
+
+/// What comes after a part of a body.
+enum Next {
+    FirstChunk,
+    Chunk,
+    End,
+}
+
+impl Place {
+    pub fn start(length: Length) -> Self {
+        match length {
+            Length::Sized(left) => Place { left, next: Next::End },
+            Length::Chunked => Place { left: 0, next: Next::FirstChunk },
+        }
+    }
+}
+
 /// The status and the headers of an answer.
 #[derive(Debug)]
 pub(crate) struct Head {
@@ -267,6 +290,50 @@ impl<S: Read> Reader<S> {
         Ok(body)
     }
 
+    /// Reads one line without its end. It returns nothing when the body ended correctly after the last line. A line
+    /// with more than `max` bytes, or without an end, is an error.
+    pub fn read_line(&mut self, place: &mut Place, max: usize) -> Result<Option<Vec<u8>>, Broken> {
+        let mut line = Vec::new();
+        loop {
+            if place.left == 0 && !self.next_part(place)? {
+                return if line.is_empty() { Ok(None) } else { Err(Broken::Malformed) };
+            }
+            if !self.has_unread() {
+                self.fill()?;
+            }
+            let unread = self.unread();
+            let part = unread.get(..place.left).unwrap_or(unread);
+            let end = part.iter().position(|c| *c == b'\n');
+            let text = part.get(..end.unwrap_or(part.len())).unwrap_or_default();
+            if text.len() > max - line.len() {
+                return Err(Broken::TooLarge);
+            }
+            line.extend_from_slice(text);
+            let count = text.len() + usize::from(end.is_some());
+            place.left -= count;
+            self.start += count;
+            if end.is_some() {
+                return Ok(Some(line));
+            }
+        }
+    }
+
+    /// Goes to the next chunk. It returns false at the end of the body.
+    fn next_part(&mut self, place: &mut Place) -> Result<bool, Broken> {
+        match place.next {
+            Next::End => return Ok(false),
+            Next::FirstChunk => {}
+            Next::Chunk => self.expect_line_end()?,
+        }
+        place.left = self.read_chunk_size()?;
+        place.next = Next::Chunk;
+        if place.left == 0 {
+            self.expect_line_end()?;
+            place.next = Next::End;
+        }
+        Ok(place.left > 0)
+    }
+
     fn take(&mut self, mut size: usize, body: &mut Vec<u8>) -> Result<(), Broken> {
         while size > 0 {
             if !self.has_unread() {
@@ -339,6 +406,40 @@ mod tests {
         b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\n\r\nhello world";
     const CHUNKED: &[u8] =
         b"HTTP/1.1 200 OK\r\nTransfer-Encoding: Chunked\r\nX:\r\n\r\n5\r\nhello\r\n006\r\n world\r\n0\r\n\r\n";
+
+    #[test]
+    fn lines_are_the_same_in_parts_of_each_size() {
+        let read = |length: Length, bytes: &[u8], part: usize, max: usize| {
+            let mut reader = Reader::new(Parts(bytes, part));
+            let mut place = Place::start(length);
+            let mut lines = Vec::new();
+            while let Some(line) = reader.read_line(&mut place, max)? {
+                lines.push(String::from_utf8(line).unwrap());
+            }
+            // The next answer stays where it is.
+            assert!(reader.read_line(&mut place, max)?.is_none());
+            assert_eq!(reader.next_byte()?, b'!');
+            Ok::<_, Broken>(lines)
+        };
+        let chunked: &[u8] = b"2\r\nab\r\n3\r\nc\n\n\r\n1\r\nd\r\n1\r\n\n\r\n0\r\n\r\n!";
+        for part in 1..20 {
+            let sized = read(Length::Sized(7), b"abc\n\nd\n!", part, 3).unwrap();
+            assert_eq!(sized, ["abc", "", "d"], "{part}");
+            assert_eq!(read(Length::Chunked, chunked, part, 3).unwrap(), sized, "{part}");
+            for (length, bytes) in
+                [(Length::Sized(7), &b"abc\n\nd\n!"[..]), (Length::Chunked, chunked)]
+            {
+                assert!(matches!(read(length, bytes, part, 2), Err(Broken::TooLarge)), "{part}");
+            }
+            for (length, bytes) in [
+                (Length::Sized(5), &b"abc\nd!"[..]),
+                (Length::Chunked, b"1\r\na\r\n0\r\n\r\n!"),
+                (Length::Chunked, b"2\r\na\n0\r\n\r\n!"),
+            ] {
+                assert!(matches!(read(length, bytes, part, 3), Err(Broken::Malformed)), "{part}");
+            }
+        }
+    }
 
     /// Returns the status, the body, and the number of bytes after the answer.
     fn read(bytes: &[u8], part: usize) -> Result<(u16, Vec<u8>, usize), Broken> {

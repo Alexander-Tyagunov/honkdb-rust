@@ -34,6 +34,10 @@
 - `remember`, `recall` and `forget` for the agent memory, which is a draft. The
   results of `write` and `dry_run` have `notes`, `info` has `memory`, and the kind of error `NoteExists` tells that
   another note has the topic.
+- `schema` gives the collections and fields as types.
+- `export` gives all rows of a query, one after the other, and an error when some are missing.
+- `load` and `dry_run_load` send many changes in one transaction, with labels for links between new records. `info` has
+  the limits `request_bytes` and `load_bytes`.
 - `try_pattern` explains a pattern, and tries it on texts and on the values of a field.
 - Notes of the agent memory can have `links` to other notes, and `Vector` finds notes with the numbers of your own
   model.

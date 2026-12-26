@@ -12,46 +12,68 @@ use crate::scan::{self, Clock, Names, Walker};
 const MAX_ANSWER_DEPTH: usize = 131;
 
 /// The names that the client reads in an answer.
-const API_NAMES: [&str; 93] = [
+const API_NAMES: [&str; 122] = [
     "about",
+    "access",
     "added_fields",
     "after",
     "also",
     "at",
+    "auto",
     "before",
     "breaks",
     "by",
+    "caller",
+    "can_remember",
     "change",
     "changed",
     "changes",
+    "checks",
+    "choices",
     "code",
     "collection",
+    "collections",
     "column",
     "columns",
     "committed",
+    "computed",
     "condition",
+    "count",
     "created",
     "cut",
+    "database_role",
+    "days",
+    "default",
+    "default_expression",
     "defaults",
     "defaults_complete",
+    "deleted",
     "dry_run",
     "elapsed_us",
     "empty",
     "end",
     "error",
     "examples",
+    "expression",
     "field",
+    "fields",
     "file",
     "filled",
     "fits",
     "from_others",
     "hint",
+    "history",
     "id",
     "idempotency",
+    "indexed",
+    "inserted",
     "inserted_ids",
+    "is_filtered",
     "level",
+    "limits",
     "links",
     "links_changed",
+    "load_bytes",
     "memory",
     "message",
     "more",
@@ -67,7 +89,11 @@ const API_NAMES: [&str; 93] = [
     "reason",
     "record",
     "records",
+    "refs",
+    "refs_complete",
     "renamed",
+    "request_bytes",
+    "required",
     "reuse_risk",
     "role",
     "roles_changed",
@@ -98,6 +124,8 @@ const API_NAMES: [&str; 93] = [
     "type",
     "types",
     "undoes",
+    "unique",
+    "unique_together",
     "until",
     "updated",
     "use",
@@ -106,6 +134,7 @@ const API_NAMES: [&str; 93] = [
     "version",
     "visible_to_roles",
     "writable_by_roles",
+    "zone",
 ];
 
 /// The body of an answer.
@@ -240,7 +269,7 @@ impl<'a> Object<'a> {
 }
 
 /// Returns the body of an answer when it is JSON.
-fn read_json(body: &Body) -> Option<Raw<'_>> {
+pub(crate) fn read_json(body: &Body) -> Option<Raw<'_>> {
     let text = std::str::from_utf8(&body.bytes).ok()?;
     scan::is_json(text, MAX_ANSWER_DEPTH, &body.clock).then(|| Raw::new(text, &body.clock))
 }

@@ -16,7 +16,7 @@ use rustls_platform_verifier::BuilderVerifierExt;
 
 use crate::address::Address;
 use crate::error::Error;
-use crate::http::{Broken, Head, Length, Reader};
+use crate::http::{Broken, Head, Length, Place, Reader};
 
 const MAX_CONNS: usize = 64;
 /// The server closes a connection after 10 s without a request. Stop earlier, so that no request meets that.
@@ -231,6 +231,10 @@ impl Conn {
 
     pub fn read_body(&mut self, length: Length, max: usize) -> Result<Vec<u8>, Broken> {
         self.reader.read_body(length, max)
+    }
+
+    pub fn read_line(&mut self, place: &mut Place, max: usize) -> Result<Option<Vec<u8>>, Broken> {
+        self.reader.read_line(place, max)
     }
 
     /// Sends a request that must be over at `end`, as its answer must.

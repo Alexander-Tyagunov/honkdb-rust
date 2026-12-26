@@ -4,7 +4,7 @@
 use std::io;
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rustls::crypto::CryptoProvider;
 use zeroize::Zeroizing;
@@ -13,7 +13,7 @@ use crate::address::{Address, Token};
 use crate::conn::{Conn, Connector, Lease, Pool};
 use crate::error::{Error, Kind};
 use crate::files;
-use crate::http::{Broken, Head, RequestHead};
+use crate::http::{Broken, Head, Place, RequestHead};
 use crate::json::{self, Body};
 use crate::key::WriteKey;
 use crate::moment::{Clocks, Limit};
@@ -24,6 +24,8 @@ const MAX_ERROR_BODY: usize = 64 << 10;
 pub(crate) const MAX_ATTEMPTS: u32 = 3;
 /// The server asks for 5 s. A wrong value must not hold the caller for long.
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(10);
+/// The server stops at 8 MiB for one row.
+const MAX_LINE: usize = 9 << 20;
 const FIRST_DELAY: Duration = Duration::from_millis(200);
 /// With these codes, the contract says that a write saved nothing. A server can have newer codes, and one of them
 /// could mean that the write is saved and only its result is missing, as [`ANSWER_UNAVAILABLE`] does.
@@ -70,6 +72,8 @@ const NOTHING_SAVED: &[&str] = &[
 const ANSWER_UNAVAILABLE: &str = "saved_answer_unavailable";
 
 pub(crate) const JSON: &str = "application/json";
+/// One JSON value in each line.
+pub(crate) const LINES: &str = "application/x-ndjson";
 
 /// The header that joins an answer to its request.
 const CHECK: &str = "lobster-request-check";
@@ -89,6 +93,7 @@ pub(crate) struct Call<'a> {
     pub file_name: &'a str,
     /// The hash of the file that the server must have now, or an empty text. The address says it too.
     pub expected_file: &'a str,
+    /// The most bytes of the answer. An answer of [`LINES`] has a limit for each line instead.
     pub max: usize,
     pub limit: Duration,
     /// It changes nothing, so a lost answer is not an unknown outcome.
@@ -103,13 +108,50 @@ pub(crate) struct Call<'a> {
     pub key: Option<&'a WriteKey>,
 }
 
-/// A complete answer. It holds its connection until the caller has accepted the body.
+/// A complete answer, or the first line of one with [`LINES`]. It holds its connection until the caller has accepted the body.
 pub(crate) struct Answer<'a> {
     pub head: Head,
     pub body: Body,
     pub request_id: Option<String>,
     /// Give it back after the body was accepted. Its drop closes the connection.
     pub lease: Lease<'a>,
+    /// Is `None` when the answer is complete.
+    pub rest: Option<Rest>,
+}
+
+/// What comes after the first line of an answer.
+pub(crate) struct Rest {
+    place: Place,
+    /// The next call can use the connection after a good end.
+    can_reuse: bool,
+    end: Instant,
+}
+
+/// The lines after the first one. The drop closes the connection.
+pub(crate) struct Lines<'a> {
+    op: &'static str,
+    transport: &'a Transport,
+    lease: Lease<'a>,
+    rest: Rest,
+}
+
+impl Lines<'_> {
+    /// Returns nothing after the last line, when the body ended correctly.
+    pub fn next(&mut self) -> Result<Option<Body>, Error> {
+        let line = match &mut self.lease.conn {
+            Some(conn) => read_line(conn, &mut self.rest.place),
+            None => Err(Broken::Closed.into()),
+        };
+        let line = line.map_err(|problem| self.transport.failure(self.op, problem).0)?;
+        Ok(line.map(|bytes| Body { bytes, clock: Clock::until(self.rest.end), is_replayed: false }))
+    }
+
+    /// Keeps the connection for the next call. Do this only after a good end.
+    pub fn finish(mut self) {
+        if self.rest.can_reuse && self.lease.conn.as_mut().is_some_and(|conn| !conn.has_extra()) {
+            self.lease.give_back();
+        }
+    }
 }
 
 pub(crate) struct Transport {
@@ -269,7 +311,7 @@ impl Transport {
         must_be_new: bool,
     ) -> Result<Answer<'_>, Failure> {
         let not_sent = |broken| {
-            let (error, again) = self.failure(call, Problem::Broken(broken));
+            let (error, again) = self.failure(call.op, Problem::Broken(broken));
             Failure::new(error.not_sent(), again)
         };
         let Some(check) = self.new_check() else {
@@ -306,28 +348,35 @@ impl Transport {
             (Err(Problem::Broken(Broken::Closed | Broken::Io(_))), Err(error)) => {
                 Err(Problem::Broken(Broken::Io(error)))
             }
-            (Ok(_), _) if is_reused && conn.has_extra() => Err(Problem::Late),
+            (Ok((.., None)), _) if is_reused && conn.has_extra() => Err(Problem::Late),
             (received, _) => received,
         };
-        let (head, body, request_id) = received.map_err(|problem| {
+        let (head, body, request_id, place) = received.map_err(|problem| {
             let is_lost = match &problem {
                 Problem::Broken(Broken::Closed) => true,
                 Problem::Broken(Broken::Io(error)) => !is_timeout(error),
                 // Without the check, it is perhaps not the answer to this request.
                 _ => !has_check,
             };
-            let (error, again) = self.failure(call, problem);
+            let (error, again) = self.failure(call.op, problem);
             Failure { error: if call.is_read { error } else { error.unknown() }, again, is_lost }
         })?;
-        if is_sent && !head.is_last() && !conn.has_extra() {
+        let can_reuse = is_sent && !head.is_last();
+        let rest = place.map(|place| Rest { place, can_reuse, end: limit.end });
+        if rest.is_some() || (can_reuse && !conn.has_extra()) {
             lease.conn = Some(conn);
         }
         // The server keeps an answer only for a key, so without one the header is wrong and counts for nothing.
         let is_replayed = call.key.is_some() && head.only("lobster-replayed") == Some("yes");
         // The work on the answer has only the time that is left.
         let body = Body { bytes: body, clock: Clock::until(limit.end), is_replayed };
-        let answer = Answer { head, body, request_id, lease };
+        let answer = Answer { head, body, request_id, lease, rest };
         if answer.head.status == 200 { Ok(answer) } else { Err(refused(call, answer)) }
+    }
+
+    /// Goes on with an answer after its first line.
+    pub fn lines<'a>(&'a self, op: &'static str, lease: Lease<'a>, rest: Rest) -> Lines<'a> {
+        Lines { op, transport: self, lease, rest }
     }
 
     fn head(&self, call: &Call<'_>, check: &str) -> Result<Zeroizing<Vec<u8>>, Error> {
@@ -360,17 +409,17 @@ impl Transport {
     }
 
     /// Makes the error for a missing or wrong answer.
-    fn failure(&self, call: &Call<'_>, problem: Problem) -> (Error, Again) {
+    fn failure(&self, op: &'static str, problem: Problem) -> (Error, Again) {
         if matches!(problem, Problem::WrongCheck | Problem::Late) {
             // The other connections are perhaps wrong in the same way.
             self.close_idle();
         }
         let (kind, reason, again) = match problem {
             Problem::WrongCheck => {
-                return (Error::wrong_check(call.op), Again::Once);
+                return (Error::wrong_check(op), Again::Once);
             }
             Problem::TooLarge(limit) => {
-                let error = Error::too_large(call.op, Excess { what: "bytes", limit });
+                let error = Error::too_large(op, Excess { what: "bytes", limit });
                 return (error, Again::Never);
             }
             Problem::Late => (Kind::Connection, "an answer to another request came", Again::Once),
@@ -386,7 +435,7 @@ impl Transport {
             }
             Problem::Broken(Broken::Io(error)) => lost(&error),
         };
-        (Error::new(kind, call.op, reason), again)
+        (Error::new(kind, op, reason), again)
     }
 }
 
@@ -422,7 +471,11 @@ fn lost(error: &io::Error) -> (Kind, &'static str, Again) {
     }
 }
 
-/// Reads the complete answer to a request: its head, its body and its request ID.
+/// The head, the body, the request ID, and the place after the first line of an answer with [`LINES`].
+type Received = (Head, Vec<u8>, Option<String>, Option<Place>);
+
+/// Reads the complete answer to a request: its head, its body and its request ID. Of a good answer with [`LINES`], it
+/// reads only the first line, and also returns the place after it.
 ///
 /// The check comes first: before it, nothing of the answer has a meaning, not even its status. `has_check` tells
 /// if the answer had the right one, also when the rest of it is wrong.
@@ -431,7 +484,7 @@ fn receive(
     conn: &mut Conn,
     check: &str,
     has_check: &mut bool,
-) -> Result<(Head, Vec<u8>, Option<String>), Problem> {
+) -> Result<Received, Problem> {
     let head = conn.read_head()?;
     if head.only(CHECK) != Some(check) {
         return Err(Problem::WrongCheck);
@@ -459,11 +512,23 @@ fn receive(
     };
     // An error with a wrong frame is no better than another answer with one.
     let length = head.length.ok_or(Problem::Refused("the answer has no length"))?;
+    if head.status == 200 && call.wants == LINES {
+        let mut place = Place::start(length);
+        let line = read_line(conn, &mut place)?.ok_or(Broken::Malformed)?;
+        return Ok((head, line, request_id, Some(place)));
+    }
     let body = conn.read_body(length, max).map_err(|broken| match broken {
         Broken::TooLarge => Problem::TooLarge(max),
         broken => broken.into(),
     })?;
-    Ok((head, body, request_id))
+    Ok((head, body, request_id, None))
+}
+
+fn read_line(conn: &mut Conn, place: &mut Place) -> Result<Option<Vec<u8>>, Problem> {
+    conn.read_line(place, MAX_LINE).map_err(|broken| match broken {
+        Broken::TooLarge => Problem::TooLarge(MAX_LINE),
+        broken => broken.into(),
+    })
 }
 
 /// Returns nothing for a text of another form, because it can come into a log.

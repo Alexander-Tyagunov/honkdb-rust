@@ -44,16 +44,19 @@ mod client;
 mod conn;
 mod edit;
 mod error;
+mod export;
 mod files;
 mod http;
 mod json;
 mod key;
+mod load;
 mod memory;
 mod moment;
 mod options;
 mod pattern;
 mod request;
 mod scan;
+mod schema;
 mod time;
 mod transport;
 mod value;
@@ -65,10 +68,15 @@ pub use answer::{
 };
 pub use client::Client;
 pub use error::{Error, Kind};
+pub use export::Export;
 pub use files::{ExpectedFile, File, FileHash, FileInfo, FilePlace, NewFile};
+pub use load::{LoadDryRun, LoadOptions, LoadResult};
 pub use memory::{NewNote, Note, Recall, RecallResult, SavedNote, Until, Vector};
 pub use options::Options;
 pub use pattern::{Pattern, PatternColumn, PatternExample, PatternFit, PatternPart, PatternResult};
 pub use request::{Change, Param, Query, WriteOptions};
+pub use schema::{
+    Schema, SchemaCaller, SchemaCheck, SchemaCollection, SchemaComputed, SchemaField, SchemaHistory,
+};
 pub use time::{Appointment, Date, Timestamp};
 pub use value::{Decimal, Json, Record, Value};

@@ -60,6 +60,16 @@ impl Query {
         self
     }
 
+    /// Is [`Query::body`] for an export, which has no limit of rows.
+    pub(crate) fn export_body(&self) -> Result<String, Error> {
+        if self.max_rows.is_some() {
+            return Err(Error::refuse(
+                "an export has no max_rows, nothing was sent. Write take into the query",
+            ));
+        }
+        self.body()
+    }
+
     pub(crate) fn body(&self) -> Result<String, Error> {
         if self.params.len() > MAX_PARAMS {
             return Err(Error::refuse("a query can have at most 1000 parameters"));
@@ -229,6 +239,8 @@ const NO_NAMES: &str = "`reuse_names` must be a list with at least one name, not
 /// The error for [`is_empty_vector`].
 pub(crate) const EMPTY_VECTOR: &str =
     "a vector needs the name of its model and at least one number, nothing was sent";
+/// The member with the label of a new record.
+pub(crate) const LABEL: &str = "ref";
 const REMEMBER: &str = "remember";
 const FORGET: &str = "forget";
 
@@ -271,6 +283,15 @@ impl Change {
     /// Adds a record.
     pub fn insert(collection: &str, record: Record) -> Self {
         Self::operation("insert", [("collection", collection.into()), ("record", record.into())])
+    }
+
+    /// Gives the new record of [`Change::insert`] a label, so that later changes of the same load can link to it with
+    /// [`Value::label`]. Only [`Client::load`](crate::Client::load) can have labels: the server refuses them in a write.
+    ///
+    /// A label has 1 to 64 letters, digits, `_` and `-`, and each one is there only once. The server checks it.
+    pub fn label(mut self, label: impl Into<String>) -> Self {
+        self.args.insert(LABEL, label.into());
+        self
     }
 
     /// Changes the given fields of a record. It replaces their values, whatever they are now, unless you add
@@ -446,19 +467,44 @@ impl Change {
         Change { op: op.into(), args: args.into(), wrong: None }
     }
 
-    fn write(&self, out: &mut String) -> Result<(), Error> {
-        if let Some(reason) = self.wrong {
-            return Err(Error::refuse(reason));
-        }
+    /// Returns the name of the operation.
+    pub(crate) fn op(&self) -> &str {
+        &self.op
+    }
+
+    /// Returns the label of a new record, if it has one that is a text.
+    pub(crate) fn sent_label(&self) -> Option<String> {
+        let mut raw = String::new();
+        self.args.get(LABEL)?.write(&mut raw, 0).ok()?;
+        let clock = Clock::unlimited();
+        Raw::new(&raw, &clock).read_text().map(Into::into)
+    }
+
+    pub(crate) fn write(&self, out: &mut String) -> Result<(), Error> {
         if self.op.is_empty() {
             return Err(Error::refuse("it has no operation"));
         }
-        self.check_version()?;
         let mut object = ObjectWriter::start(out);
         json::write_text(object.name("op"), &self.op);
+        self.write_members(object)
+    }
+
+    /// Writes the operation without its name.
+    pub(crate) fn write_without_op(&self, out: &mut String) -> Result<(), Error> {
+        self.write_members(ObjectWriter::start(out))
+    }
+
+    fn write_members(&self, mut object: ObjectWriter<'_>) -> Result<(), Error> {
+        if let Some(reason) = self.wrong {
+            return Err(Error::refuse(reason));
+        }
+        self.check_version()?;
         for (name, value) in &self.args {
             if name == "op" {
                 return Err(Error::refuse("a member cannot have the name op"));
+            }
+            if name == LABEL && self.op == "insert" && is_blank(value) {
+                return Err(Error::refuse("the label of a new record is empty, nothing was sent"));
             }
             if name == "expected" && !has_fields(value) {
                 return Err(Error::refuse(
