@@ -292,8 +292,7 @@ fn a_field_can_have_the_name_of_a_word() {
     let server = RealServer::start("new");
     let db = server.client("admin");
     let none = WriteOptions::new();
-    // The server refuses to make a field with the name `desc`, but not `Desc`.
-    let names = ["And", "In", "ID", "Total", "total", "Desc", "from", "where", "Größe"];
+    let names = ["ID", "Total", "total", "from", "where", "Größe"];
     let fields = names.map(|name| (name, "string"));
     let record = Record::from(names.map(|name| (name, format!("old {name}").into())));
     db.write(&collection("things", &fields, record), &none).unwrap();
@@ -311,14 +310,17 @@ fn a_field_can_have_the_name_of_a_word() {
         Record::new()
     });
     assert_eq!(saved.unwrap(), None);
-    let error = db.write(&collection("others", &[("desc", "string")], Record::new()), &none);
-    assert_eq!(error.unwrap_err().kind(), Kind::Request);
+    // The server makes no field with the name of an operator, in capital letters too.
+    for name in ["desc", "Desc", "And", "In"] {
+        let error = db.write(&collection("others", &[(name, "string")], Record::new()), &none);
+        assert_eq!(error.unwrap_err().code(), Some("invalid_input"), "{name}");
+    }
 }
 
-/// Shows that the client refuses these names for a reason.
+/// Shows that no field and no collection can have a name that the client refuses.
 #[test]
 #[ignore = "needs LOBSTER_BIN"]
-fn the_server_reads_the_refused_words_in_another_way() {
+fn the_server_refuses_the_same_names() {
     let server = RealServer::start("new");
     let db = server.client("admin");
     let none = WriteOptions::new();
@@ -331,7 +333,6 @@ fn the_server_reads_the_refused_words_in_another_way() {
         })
     };
     let record = |name: &str| Record::from([(name, "mark".into())]);
-    // Only an older server makes a field with one of these names, but this one still opens its database.
     for name in ["Not", "True", "False", "Null", "NOT", "TRUE", "FALSE", "NULL"] {
         let changes = collection("things", &[(name, "string")], record(name));
         let error = db.write(&changes, &none).unwrap_err();
@@ -342,8 +343,10 @@ fn the_server_reads_the_refused_words_in_another_way() {
     assert!(is_read("things", "plain"));
     // Without a check of the characters, this would read `plain` under another name.
     assert!(!is_read("things", "x = plain"));
-    for name in ["select", "from", "Select", "FROM", "where"] {
-        db.write(&collection(name, &fields, record("plain")), &none).unwrap();
-        assert_eq!(is_read(name, "plain"), name == "where", "{name}");
+    for name in ["select", "from", "Select", "FROM"] {
+        let error = db.write(&collection(name, &fields, record("plain")), &none).unwrap_err();
+        assert_eq!(error.code(), Some("invalid_input"), "{name}");
     }
+    db.write(&collection("where", &fields, record("plain")), &none).unwrap();
+    assert!(is_read("where", "plain"));
 }

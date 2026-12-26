@@ -45,11 +45,8 @@ fn dry_run(changes: &[Change], members: &str) -> Result<DryRunResult, Error> {
 }
 
 fn repeated(change: Change, members: &str) -> WriteResult {
-    let answer = with(SAVED, members);
-    let server = Server::start(move |request| {
-        Reply::json(request, answer.clone()).with("Lobster-Replayed", "yes")
-    });
-    let result = server.client().write(&[change], &WriteOptions::new()).unwrap();
+    let server = Server::replaying(with(SAVED, members), &["yes"]);
+    let result = server.client_with_keys().write(&[change], &WriteOptions::new()).unwrap();
     assert!(result.replayed);
     result
 }

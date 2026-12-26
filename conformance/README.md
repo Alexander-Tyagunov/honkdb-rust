@@ -37,8 +37,34 @@ cd tests/conformance && shasum -a 256 -c SHA256SUMS
 After a change here, raise the second number in `VERSION` and write the sums again. A test looks at both:
 
 ```bash
-cd tests/conformance && shasum -a 256 README.md VERSION *.json > SHA256SUMS
+cd tests/conformance && shasum -a 256 README.md VERSION *.*json > SHA256SUMS
 ```
+
+## The list of the parts
+
+[parts.ndjson](parts.ndjson) says which part of LobsterDB has which feature. Each line is one JSON object:
+
+| `kind` | `name` | The other members |
+| --- | --- | --- |
+| `operation` | an `op` of `/v1/write` | `desktop`, `web`: the server of the web app permits it, `mcp`, `sdk` |
+| `address` | a path of the server | `sdk` |
+| `word` | a stage, a function or an operator of LobsterQuery | `desktop`, `web`: the editor suggests it. `mcp`: the help of the tool `query` has it |
+| `answer` | `/v1/info` or `/v1/schema` | `members`: the path of each member of the answer |
+
+A part has one of these states:
+
+- `yes`: it has the feature.
+- `raw`, only for `sdk`: a program can send the operation as an object, and the SDK has no function for it.
+- `no: REASON`: it does not have the feature on purpose.
+- `later: REASON`: the feature is missing. A release has no such line without the approval of the owner.
+
+`crates/lobster-cli/src/serve/tests/parts.rs` compares the list with the code. An operation, an address, a word or a member
+without a line stops the tests, and also a `yes` that the code does not have. Write the line in the commit that adds the feature.
+
+The tests here cannot see an SDK. In its own tests, an SDK has a table with its function for each operation and address. The names in
+the table must be the ones with `"sdk": "yes"`. Thus a new copy of this folder shows what the SDK must add.
+
+A published frame refuses an answer with an unknown member. Change the frames before you add one, and release both together.
 
 ## Before the cases
 

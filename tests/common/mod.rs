@@ -266,6 +266,22 @@ impl Server {
         format!("http://{}", self.address)
     }
 
+    /// A server with write keys, which gives this answer to each write, with these values of `Lobster-Replayed`.
+    pub fn replaying(answer: impl Into<String>, values: &'static [&'static str]) -> Self {
+        let answer = answer.into();
+        Self::start(move |request| match request.path.as_str() {
+            "/v1/info" => Reply::json(request, r#"{"version":"0","idempotency":{"seconds":3600}}"#),
+            _ => {
+                let reply = Reply::json(request, answer.clone());
+                values.iter().fold(reply, |reply, value| reply.with("Lobster-Replayed", value))
+            }
+        })
+    }
+
+    pub fn client_with_keys(&self) -> Client {
+        self.client_with(Options::new().write_keys(true))
+    }
+
     pub fn client(&self) -> Client {
         self.client_with(Options::new())
     }

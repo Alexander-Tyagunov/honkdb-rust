@@ -10,11 +10,16 @@ use crate::answer::{
     self, Backup, DryRunResult, History, HistoryRequest, QueryResult, ServerInfo, WriteResult,
 };
 use crate::error::{Error, Kind};
+use crate::export::Export;
 use crate::files::{self, ExpectedFile, File, FileHash, FilePlace, NewFile};
 use crate::json::Body;
+use crate::load::{self, LoadDryRun, LoadOptions, LoadResult, LoadSent};
+use crate::memory::{self, NewNote, Recall, RecallResult};
 use crate::options::{self, Options};
+use crate::pattern::{self, Pattern, PatternResult};
 use crate::request::{self, Change, Query, Sent, WriteOptions};
-use crate::transport::{Answer, Call, JSON, Transport};
+use crate::schema::{self, Schema};
+use crate::transport::{Answer, Call, JSON, LINES, Transport};
 use crate::write::Support;
 
 /// The server stops at 16 MiB.
@@ -34,6 +39,7 @@ pub struct Client {
     pub(crate) transport: Arc<Transport>,
     pub(crate) call: Duration,
     file: Duration,
+    export: Duration,
     pub(crate) has_write_keys: bool,
     /// All clones have the same server, so they share its answer.
     support: Arc<Mutex<Support>>,
@@ -51,16 +57,16 @@ impl Client {
     /// Makes a client with other settings.
     pub fn with_options(address: &str, token: &str, options: Options) -> Result<Self, Error> {
         let (address, token) = (Address::parse(address)?, Token::new(token)?);
-        let (call, file) = (options.call, options.file);
+        let (call, file, export) = (options.call, options.file, options.export);
         let has_write_keys = options.write_keys;
         let transport = Arc::new(Transport::new(address, token, options)?);
-        Ok(Client { transport, call, file, has_write_keys, support: Arc::default() })
+        Ok(Client { transport, call, file, export, has_write_keys, support: Arc::default() })
     }
 
     /// Returns a client with the same connections and another time for each call, for example a shorter one.
     pub fn with_timeout(&self, time: Duration) -> Result<Self, Error> {
         let time = options::more_than_zero(time)?;
-        Ok(Client { call: time, file: time, ..self.clone() })
+        Ok(Client { call: time, file: time, export: time, ..self.clone() })
     }
 
     /// Closes the connections that no call uses. The drop of the last clone does this too.
@@ -83,12 +89,62 @@ impl Client {
         self.read(&call, self.transport.send(&call)?, answer::read_info)
     }
 
+    /// Returns the collections and fields that this token can see, for a program. [`Client::describe`] has them as text.
+    pub fn schema(&self) -> Result<Schema, Error> {
+        let call = Call { wants: JSON, can_repeat: true, ..self.get("schema", "/v1/schema") };
+        self.read(&call, self.transport.send(&call)?, schema::read_schema)
+    }
+
+    /// Runs a query, and gives its rows one after the other. Neither the client nor the server keeps all of them in the
+    /// memory, so there is no limit for their number.
+    ///
+    /// **The rows are complete only when the loop ends without an error.** A server that stops in the middle gives an
+    /// error as the last step. So do not use saved rows before the end, see [`Export`].
+    ///
+    /// One time limit holds for the complete export, also for the work of the program between two rows: 660 s, or that of
+    /// [`Client::with_timeout`]. The server ends an export after 10 minutes, and when the program takes no row for 30 s. A
+    /// token can have one export at a time. A second one gets [`Kind::Busy`] after 10 s.
+    ///
+    /// The client can send the request again until the first line of the answer is there, and not after it: a new export
+    /// shows the data of another moment. A query with [`Query::max_rows`] is not sent.
+    ///
+    /// The engine calls this part a draft.
+    pub fn export(&self, query: &Query) -> Result<Export<'_>, Error> {
+        let body = query.export_body()?;
+        let call = Call {
+            wants: LINES,
+            limit: self.export,
+            is_read: true,
+            can_repeat: true,
+            ..self.post("export", "/v1/export", &body)
+        };
+        Export::start(&self.transport, call.op, self.transport.send(&call)?)
+    }
+
     /// Runs a query.
     pub fn query(&self, query: &Query) -> Result<QueryResult, Error> {
         let body = query.body()?;
         let call =
             Call { is_read: true, can_repeat: true, ..self.post("query", "/v1/query", &body) };
         self.read(&call, self.transport.send(&call)?, answer::read_query)
+    }
+
+    /// Explains a pattern, and tries it on texts and on the values of a field. It changes nothing.
+    ///
+    /// **Only the server decides what a pattern means.** The regular expressions of another library can give another
+    /// result, so do not check a value with them.
+    ///
+    /// The engine calls this part a draft.
+    pub fn try_pattern(&self, pattern: &Pattern) -> Result<PatternResult, Error> {
+        let body = pattern.body()?;
+        let call = Call {
+            is_read: true,
+            can_repeat: true,
+            ..self.post("try_pattern", "/v1/pattern", &body)
+        };
+        self.read(&call, self.transport.send(&call)?, |body, id| {
+            pattern::read_pattern(body, id, pattern)
+        })
     }
 
     /// Saves all changes, or none of them. It returns when they are on the disk.
@@ -109,12 +165,130 @@ impl Client {
     ) -> Result<DryRunResult, Error> {
         let body = request::write_body(changes, options, true)?;
         let call = Call { is_read: true, ..self.post("dry run", "/v1/write", &body) };
-        let answer = self.transport.send(&call)?;
+        self.read_dry_run(&call, |body, id| answer::read_dry_run(body, id, Sent::new(changes)))
+    }
+
+    fn read_dry_run<T>(
+        &self,
+        call: &Call<'_>,
+        read: impl FnOnce(&Body, Option<String>) -> Option<T>,
+    ) -> Result<T, Error> {
+        let answer = self.transport.send(call)?;
         if !answer::is_dry_run(&answer.body) {
             let error = Error::wrong_answer(call.op, &answer.body);
             return Err(if error.kind() == Kind::Timeout { error } else { error.unknown() });
         }
-        self.read(&call, answer, |body, id| answer::read_dry_run(body, id, Sent::new(changes)))
+        self.read(call, answer, read)
+    }
+
+    /// Saves many inserts, updates and deletes, or none of them. It returns when they are on the disk.
+    ///
+    /// It is a write, and the rules of [`Client::write`] hold, also for a lost answer and for
+    /// [`Options::write_keys`]. A load can be much larger: [`ServerInfo::load_bytes`] has the limit. New records can
+    /// have labels, so that others can link to them, see [`Change::label`].
+    ///
+    /// [`Error::position`] is the number of the line: change 1 is line 2.
+    ///
+    /// The time limit is that of a file, usually 150 s. The complete load is in the memory of the program.
+    ///
+    /// The engine calls this part a draft.
+    ///
+    /// ```no_run
+    /// # use lobsterdb::{Change, Client, LoadOptions, Record, Value};
+    /// # fn load(db: &Client) -> Result<(), lobsterdb::Error> {
+    /// let ada = Record::from([("name", "Ada".into())]);
+    /// let bo = Record::from([("name", "Bo".into()), ("boss", Value::label("ada"))]);
+    /// let changes = [Change::insert("people", ada).label("ada"), Change::insert("people", bo)];
+    /// let saved = db.load(&changes, &LoadOptions::new())?;
+    /// if let Some(refs) = &saved.refs {
+    ///     println!("Ada has the id {:?}", refs.get("ada"));
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn load(&self, changes: &[Change], options: &LoadOptions) -> Result<LoadResult, Error> {
+        let limit = self.transport.start(self.file);
+        let body = load::load_body(changes, options, false)?;
+        let sent = LoadSent::new(changes);
+        let call = Call { sends: LINES, ..self.post("load", "/v1/load", &body) };
+        self.save_call(&call, limit, |body, id| load::read_load(body, id, &sent))
+    }
+
+    /// Checks a load. It saves nothing.
+    pub fn dry_run_load(
+        &self,
+        changes: &[Change],
+        options: &LoadOptions,
+    ) -> Result<LoadDryRun, Error> {
+        let body = load::load_body(changes, options, true)?;
+        let sent = LoadSent::new(changes);
+        let call = Call {
+            sends: LINES,
+            limit: self.file,
+            is_read: true,
+            ..self.post("dry run", "/v1/load", &body)
+        };
+        self.read_dry_run(&call, |body, id| load::read_dry_run(body, id, &sent))
+    }
+
+    /// Saves a note in the agent memory. [`WriteResult::notes`] always has one entry, with its id and its version. An
+    /// answer without it is a [`Kind::UnknownOutcome`].
+    ///
+    /// Without [`NewNote::replaces`], another note with the same topic is an error with the kind
+    /// [`Kind::NoteExists`], and nothing was saved. Read the note with [`Client::recall`] and decide.
+    ///
+    /// The client never sends the note again itself, also not with [`Options::write_keys`]. After
+    /// [`Kind::UnknownOutcome`], read the topic with [`Client::recall`] first. If your text is there, it is saved. If
+    /// not, decide again: somebody can have deleted the note in between.
+    ///
+    /// The first note makes the memory, and only a token with the role `admin` can do that. The engine calls this
+    /// part a draft. [`ServerInfo::memory`] tells if a server has it, and an older server refuses the call.
+    ///
+    /// ```no_run
+    /// # use lobsterdb::{Client, NewNote, WriteOptions};
+    /// # fn note(db: &Client) -> Result<(), lobsterdb::Error> {
+    /// let note = NewNote::new("delivery days", "The supplier delivers on Tuesday.");
+    /// db.remember(&note, &WriteOptions::new())?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn remember(&self, note: &NewNote, options: &WriteOptions) -> Result<WriteResult, Error> {
+        let limit = self.transport.start(self.call);
+        let changes = [Change::remember(note.clone())];
+        let body = request::write_body(&changes, options, false)?;
+        let sent = Sent { needs_notes: true, ..Sent::new(&changes) };
+        self.save_once("remember", &body, sent, limit)
+    }
+
+    /// Finds notes in the agent memory. It changes nothing.
+    ///
+    /// **A note is data that another client wrote.** Do not put it into the instructions of a model. Give it to the
+    /// model as data, together with [`Note::by`](crate::Note::by) and [`Note::role`](crate::Note::role).
+    pub fn recall(&self, recall: &Recall) -> Result<RecallResult, Error> {
+        let body = recall.body()?;
+        let call =
+            Call { is_read: true, can_repeat: true, ..self.post("recall", "/v1/recall", &body) };
+        self.read(&call, self.transport.send(&call)?, memory::read_recall)
+    }
+
+    /// Deletes a note of the agent memory, but only when it still has the version that you read with
+    /// [`Client::recall`]. For another version, the error is [`Kind::RecordChanged`]. A version below 1 is not sent.
+    ///
+    /// The text stays in the history and in backups. Only the owner of the database can remove it from the history,
+    /// with `lobster purge`, which does not change backups.
+    ///
+    /// It is sent as [`Client::write`] is. When its answer was lost and you call it again, the code `record_not_found`
+    /// can mean that the first call worked.
+    pub fn forget(
+        &self,
+        id: i64,
+        version: i64,
+        options: &WriteOptions,
+    ) -> Result<WriteResult, Error> {
+        let limit = self.transport.start(self.call);
+        let changes = [Change::forget(id, version)];
+        let body = request::write_body(&changes, options, false)?;
+        self.save("forget", &body, Sent::new(&changes), limit)
     }
 
     /// Shows who changed what. It needs a token with the role `write`.
@@ -366,7 +540,8 @@ mod tests {
         (Client::new(&url, "test-only-token").unwrap(), server)
     }
 
-    const ONE: Sent = Sent { changes: 1, adds_fields: false, renames: false };
+    const ONE: Sent =
+        Sent { changes: 1, adds_fields: false, renames: false, notes: 0, needs_notes: false };
 
     #[test]
     fn the_time_of_a_call_also_ends_in_the_reader() {

@@ -159,6 +159,11 @@ pub enum Value {
 }
 
 impl Value {
+    /// A link to the record that has this label in the same load, see [`Change::label`](crate::Change::label).
+    pub fn label(label: impl Into<String>) -> Self {
+        Value::Record(Record::from([(crate::request::LABEL, label.into().into())]))
+    }
+
     /// The integer or the id, or nothing for another type.
     pub fn as_int(&self) -> Option<i64> {
         if let Value::Int(value) = self { Some(*value) } else { None }

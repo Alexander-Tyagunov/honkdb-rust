@@ -5,6 +5,7 @@ use std::time::Duration;
 use crate::answer::{self, WriteResult};
 use crate::client::Client;
 use crate::error::{Error, Kind};
+use crate::json::Body;
 use crate::key::WriteKey;
 use crate::moment::{Limit, Moment};
 use crate::request::Sent;
@@ -26,12 +27,22 @@ impl Client {
         limit: Limit,
     ) -> Result<WriteResult, Error> {
         let call = self.post(op, "/v1/write", body);
-        let life = if self.has_write_keys { self.key_life(op, limit)? } else { None };
+        self.save_call(&call, limit, |body, id| answer::read_write(body, id, sent))
+    }
+
+    /// Is [`Client::save`] for any write with JSON.
+    pub(crate) fn save_call<T>(
+        &self,
+        call: &Call<'_>,
+        limit: Limit,
+        read: impl Fn(&Body, Option<String>) -> Option<T>,
+    ) -> Result<T, Error> {
+        let life = if self.has_write_keys { self.key_life(call.op, limit)? } else { None };
         let Some(life) = life else {
-            return self.try_save(&call, sent, limit, false).map_err(|(error, _)| error);
+            return self.try_save(call, limit, false, &read).map_err(|(error, _)| error);
         };
-        let mut key = self.transport.new_key(op, life)?;
-        let first = match self.try_save(&call.with_key(&key), sent, limit, false) {
+        let mut key = self.transport.new_key(call.op, life)?;
+        let first = match self.try_save(&call.with_key(&key), limit, false, &read) {
             Ok(saved) => return Ok(saved),
             Err((error, false)) => return Err(error),
             Err((error, true)) => error,
@@ -44,9 +55,9 @@ impl Client {
             }
             // The server can be another version now. `instance` has no meaning here: it changes with each start,
             // and the keys are in the file.
-            let Ok(Some(life)) = self.ask_key_life(op, limit) else { break };
+            let Ok(Some(life)) = self.ask_key_life(call.op, limit) else { break };
             key.shorten(life);
-            match self.try_save(&call.with_key(&key), sent, limit, true) {
+            match self.try_save(&call.with_key(&key), limit, true, &read) {
                 Ok(saved) => return Ok(saved),
                 Err((error, _)) if error.kind() == Kind::SavedAnswerUnavailable => {
                     return Err(error);
@@ -58,18 +69,30 @@ impl Client {
         Err(first)
     }
 
-    /// Sends the write one time. An error comes with true when the answer was lost.
-    fn try_save(
+    /// Is [`Client::save`] without a key, also with the option for keys. It never sends the write again.
+    pub(crate) fn save_once(
         &self,
-        call: &Call<'_>,
+        op: &'static str,
+        body: &str,
         sent: Sent,
         limit: Limit,
+    ) -> Result<WriteResult, Error> {
+        let call = self.post(op, "/v1/write", body);
+        let read = |body: &Body, id| answer::read_write(body, id, sent);
+        self.try_save(&call, limit, false, &read).map_err(|(error, _)| error)
+    }
+
+    /// Sends the write one time. An error comes with true when the answer was lost.
+    fn try_save<T>(
+        &self,
+        call: &Call<'_>,
+        limit: Limit,
         is_repeat: bool,
-    ) -> Result<WriteResult, (Error, bool)> {
+        read: &impl Fn(&Body, Option<String>) -> Option<T>,
+    ) -> Result<T, (Error, bool)> {
         let answer = self.transport.once(call, limit, is_repeat);
         let answer = answer.map_err(|failure| (failure.error, failure.is_lost))?;
-        self.read(call, answer, |body, id| answer::read_write(body, id, sent))
-            .map_err(|error| (error, false))
+        self.read(call, answer, read).map_err(|error| (error, false))
     }
 
     /// Returns how long the server keeps a key, or nothing when it has no keys.

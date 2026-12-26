@@ -4,8 +4,7 @@
 
 mod common;
 
-use common::real::{RealServer, forward};
-use common::{Reply, Server};
+use common::real::{RealServer, losing};
 use lobsterdb::{
     Change, Client, Error, ExpectedFile, FileHash, FilePlace, Kind, NewFile, Options, Query,
     Record, Roles, Value, WriteOptions,
@@ -17,20 +16,6 @@ fn field(name: &str, kind: &str) -> Record {
 
 fn create(name: &str, fields: Vec<Record>) -> Change {
     Change::operation("create_collection", [("collection", name.into()), ("fields", fields.into())])
-}
-
-/// A proxy that forwards each request, but loses the answer to the first one with this method and path.
-fn losing(server: &RealServer, method: &'static str, path: &'static str) -> Server {
-    let address = server.url().strip_prefix("http://").unwrap().to_owned();
-    let is_first = std::sync::atomic::AtomicBool::new(true);
-    Server::start(move |request| {
-        let answer = forward(request, &address);
-        let is_one = request.method == method && request.path.starts_with(path);
-        if is_one && is_first.swap(false, std::sync::atomic::Ordering::SeqCst) {
-            return Reply::nothing(request);
-        }
-        Reply::raw(request, answer)
-    })
 }
 
 #[test]

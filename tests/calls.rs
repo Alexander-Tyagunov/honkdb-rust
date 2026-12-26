@@ -443,12 +443,9 @@ fn a_new_record_can_have_no_id() {
         let text = format!(
             r#"{{"committed":true,"inserted_ids":["7",{ids},"9223372036854775807"],"change":3,"types":{{"things":{{"on":"link orders"}}}},"defaults":[{defaults}]}}"#
         );
-        let server = Server::start(move |request| {
-            let reply = Reply::json(request, text.clone());
-            headers.iter().fold(reply, |reply, value| reply.with("Lobster-Replayed", value))
-        });
-        let result = server.client().write(&three, &WriteOptions::new());
-        assert_eq!(server.requests().len(), 1);
+        let server = Server::replaying(text, headers);
+        let result = server.client_with_keys().write(&three, &WriteOptions::new());
+        assert_eq!(server.requests().len(), 2, "the question about keys and one write");
         result
     };
     let write = |ids: &str, defaults: &str| write_with(&["yes"], ids, defaults);

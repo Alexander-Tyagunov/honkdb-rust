@@ -5,13 +5,13 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 use std::time::Duration;
 
 use lobsterdb::Client;
 
-use super::Request;
+use super::{Reply, Request, Server};
 
 pub struct RealServer {
     pub folder: PathBuf,
@@ -154,4 +154,18 @@ pub fn forward(request: &Request, address: &str) -> Vec<u8> {
     let mut answer = Vec::new();
     tcp.read_to_end(&mut answer).unwrap();
     answer
+}
+
+/// A proxy that forwards each request, but loses the answer to the first one with this method and path.
+pub fn losing(server: &RealServer, method: &'static str, path: &'static str) -> Server {
+    let address = server.url().strip_prefix("http://").unwrap().to_owned();
+    let is_first = AtomicBool::new(true);
+    Server::start(move |request| {
+        let answer = forward(request, &address);
+        let is_one = request.method == method && request.path.starts_with(path);
+        if is_one && is_first.swap(false, Ordering::SeqCst) {
+            return Reply::nothing(request);
+        }
+        Reply::raw(request, answer)
+    })
 }

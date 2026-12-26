@@ -1,0 +1,25 @@
+{"other": [
+    {"op": "insert", "collection": "orders", "record": {"owner": "x9", "total": "5", "product": "1"}},
+    {"op": "insert", "collection": "orders", "record": {"total": "6", "product": "1"}}
+  ],
+  "cases": [
+  {"name": "an explanation", "path": "/v1/pattern", "token": "anna", "json": {"pattern": "[A-Z]\\d{2}"}, "answer": {"status": 200, "json": {"parts": [{"start": 0, "end": 5, "level": 0, "text": "$text"}, {"start": 5, "end": 10, "level": 0, "text": "$text"}], "values": []}}},
+  {"name": "texts", "path": "/v1/pattern", "token": "anna", "json": {"pattern": "[A-Z]\\d{2}", "values": ["A12", "A1x", "A1", "A123", "a12", ""]}, "answer": {"status": 200, "has": {"values": [{"fits": true}, {"fits": false, "stops_at": 2}, {"fits": false}, {"fits": false, "stops_at": 3}, {"fits": false, "stops_at": 0}, {"fits": false}]}}},
+  {"name": "the place in a text is in bytes", "path": "/v1/pattern", "token": "anna", "json": {"pattern": "é+", "values": ["éé", "ééx"]}, "answer": {"status": 200, "has": {"values": [{"fits": true}, {"fits": false, "stops_at": 4}]}}},
+  {"name": "a field", "path": "/v1/pattern", "token": "anna", "json": {"pattern": "[A-Z]\\w+k", "column": {"collection": "products", "field": "name"}}, "answer": {"status": 200, "has": {"values": [], "column": {"fits": 1, "breaks": 1, "empty": 0, "examples": [{"id": "2", "value": "Lamp", "cut": false, "fits": false}], "condition": "$text"}}}},
+  {"name": "a field with hidden records", "path": "/v1/pattern", "token": "anna", "json": {"pattern": "[a-z]+", "column": {"collection": "orders", "field": "owner"}}, "answer": {"status": 200, "has": {"column": {"fits": 1, "breaks": 0, "empty": 0, "examples": [], "condition": "$text"}}}},
+  {"name": "a missing collection", "path": "/v1/pattern", "token": "anna", "json": {"pattern": "a", "column": {"collection": "salariez", "field": "amount"}}, "answer": {"status": 400, "code": "unknown_name", "has": {"error": {"hint": "available: products, orders"}}}},
+  {"name": "a hidden collection", "path": "/v1/pattern", "token": "anna", "json": {"pattern": "a", "column": {"collection": "salaries", "field": "amount"}}, "answer": {"status": 400, "code": "unknown_name", "has": {"error": {"hint": "available: products, orders"}}}},
+  {"name": "a field without text", "path": "/v1/pattern", "token": "anna", "json": {"pattern": "a", "column": {"collection": "products", "field": "stock"}}, "answer": {"status": 400, "code": "invalid_input"}},
+  {"name": "a wrong pattern", "path": "/v1/pattern", "token": "anna", "json": {"pattern": "a(b"}, "answer": {"status": 400, "code": "invalid_query", "has": {"error": {"start": 1, "end": 2}}}},
+  {"name": "a pattern that is too large", "path": "/v1/pattern", "token": "anna", "json": {"pattern": "(a{1000}){1000}"}, "answer": {"status": 400, "code": "invalid_input"}},
+  {"name": "an unknown member", "path": "/v1/pattern", "token": "anna", "json": {"pattern": "a", "value": "a"}, "answer": {"status": 400, "code": "invalid_request"}},
+  {"name": "no token", "path": "/v1/pattern", "json": {"pattern": "a"}, "answer": {"status": 401, "code": "unauthorized"}},
+  {"name": "in a query", "path": "/v1/query", "token": "anna", "json": {"query": "products | where name matches $p | select name", "params": {"p": "\\w{4}"}}, "answer": {"status": 200, "has": {"rows": [["Desk"], ["Lamp"]]}}},
+  {"name": "a text with a line break", "path": "/v1/write", "token": "write", "json": {"changes": [{"op": "insert", "collection": "products", "record": {"name": "this is\nsecret"}}]}, "answer": {"status": 200}},
+  {"name": "a dot stops at a line break", "path": "/v1/query", "token": "anna", "json": {"query": "products | where not name matches $p | select id", "params": {"p": ".*secret.*"}}, "answer": {"status": 200, "has": {"rows": [["1"], ["2"], ["3"]]}}},
+  {"name": "each character, also a line break", "path": "/v1/query", "token": "anna", "json": {"query": "products | where not name matches $p | select id", "params": {"p": "[\\s\\S]*secret[\\s\\S]*"}}, "answer": {"status": 200, "has": {"rows": [["1"], ["2"]]}}},
+  {"name": "contains finds a word after a line break", "path": "/v1/query", "token": "anna", "json": {"query": "products | where not name contains $p | select id", "params": {"p": "secret"}}, "answer": {"status": 200, "has": {"rows": [["1"], ["2"]]}}},
+  {"name": "the place of a line break", "path": "/v1/pattern", "token": "anna", "json": {"pattern": ".*secret.*", "values": ["this is\nsecret"]}, "answer": {"status": 200, "has": {"values": [{"fits": false, "stops_at": 7}]}}},
+  {"name": "each character, also with accents", "path": "/v1/pattern", "token": "anna", "json": {"pattern": "[\\s\\S]*secret[\\s\\S]*", "values": ["é\n…secret\r\n"]}, "answer": {"status": 200, "has": {"values": [{"fits": true}]}}}
+]}

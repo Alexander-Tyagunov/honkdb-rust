@@ -16,15 +16,14 @@ The last complete run of the tests was with this version of LobsterDB:
 
 | | |
 | --- | --- |
-| Commit | `f64fd026909e30c5711dd6b1e92c1af4191413b7594e523552e15187ab6cf766` |
+| Commit | `ee6c5cc0e9d56a5d81ddc4c42de4628958a6f6ae848610cf1bf7281753acd209` |
 | Version | 0.2.0 |
-| SHA-256 of the program for the tests | `81de2bc555ad89156deb436bd6bc1284ea35c4878ebc20132353e3c29dfcaf5b`, built for Linux |
-| Shared cases of the API | 1.7, from the same commit |
+| SHA-256 of the program for the tests | `8e593b71efd286940557db49fd1dd9f631bbc9d0a7abddf67b8130e7580a8e59`, built for Linux |
+| Shared cases of the API | 1.12, from the same commit |
 
-`conformance/` has an unchanged copy of the shared cases 1.7 and of `openapi.yaml`, from the commit
-`f64fd026909e30c5711dd6b1e92c1af4191413b7594e523552e15187ab6cf766`. `tests/conformance.rs` runs 210 of the 422 cases. It
-lists each of the others with the reason, in most cases because the client has no call for the route or writes the
-header itself.
+`conformance/` has an unchanged copy of the shared cases 1.12 and of `openapi.yaml`, from the commit
+`ee6c5cc0e9d56a5d81ddc4c42de4628958a6f6ae848610cf1bf7281753acd209`. `tests/conformance.rs` runs 349 of the 516 cases. It
+lists each of the others with the reason, for example because the client writes the header itself.
 
 ### New fields and hashes of files
 
@@ -56,6 +55,21 @@ The engine marks renames as a draft too. An older server does not have them:
 
 The client refuses `reuse_names` without a name, and null in its place, in `add_fields` and in both renames. In
 `create_collection` and `set_computed`, the server decides about it when it does not come from `Change::reuse_names`.
+
+### Agent memory
+
+The engine marks agent memory as a draft, so its form can still change. The version in the first table has it. A server
+without it refuses the calls, and `ServerInfo::memory` is false.
+
+The client refuses an empty part of a note, null in its place, a vector without a model or a number, and `forget`
+without a version, before it sends them. `OWN_BLANK` and `OWN_VERSION` in `tests/conformance.rs` have the names of these
+shared cases.
+
+### Export and load
+
+The engine marks both as drafts. The version in the first table has them. The client does not send an export with
+`max_rows`, and refuses an empty label of a new record. An answer to a load whose numbers of inserts, updates and
+deletes are not those of the request has an unknown outcome.
 
 ### Codes that the client does not know
 
@@ -137,17 +151,19 @@ these two crates.
 
 ## Tested
 
-On 2026-12-25, all tests passed on Linux with an x86-64 processor, with Rust 1.97.0 and the version of LobsterDB in the
+On 2026-12-26, all tests passed on Linux with an x86-64 processor, with Rust 1.97.0 and the version of LobsterDB in the
 first table. This included the tests with a real server, the shared cases that this client can run, and the examples.
-The version before [other names](#other-names) also passed `scripts/check.sh` on macOS 27.3 with an ARM processor and
-Rust 1.100.1.
+The version before [agent memory](#agent-memory), which has [other names](#other-names), also passed `scripts/check.sh`
+on macOS with an ARM processor and Rust 1.88.0, with LobsterDB at the commit
+`f64fd026909e30c5711dd6b1e92c1af4191413b7594e523552e15187ab6cf766`.
 
 Not tested:
 
 - [New fields and hashes of files](#new-fields-and-hashes-of-files) with an older server. The tests use an imitation
+- [Agent memory](#agent-memory) on macOS
 - A released LobsterDB 0.2.0
 - Rust 1.85
-- Windows, and [other names](#other-names) on macOS
+- Windows
 
 ## Differences from the Go client
 
@@ -197,4 +213,4 @@ In an answer, Rust gives `None` for a part that the server left out. Go gives 0 
 
 When a number is missing that the server must send, such as `more`, Go gives 0, and Rust gives an error.
 
-This client has no public calls for the schema, load, export, metrics, pages and MCP.
+This client has no public calls for metrics, pages and MCP.

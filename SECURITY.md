@@ -26,3 +26,6 @@ client cannot do. In short:
 
 The name and the content of a file, and all values, come from the persons who saved them. Check them before you use
 them as a path, a command or HTML.
+
+A note of the agent memory is data that another client wrote. Do not put it into the instructions of a model. The client
+shows no text of a note in an error or a summary.

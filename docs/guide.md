@@ -51,6 +51,62 @@ The client sends 0 and an empty text as they are, with two exceptions:
   `FilePlace`. In a `Change`, it also refuses a text such as `"0"`, `"01"` or `"+1"` there, and as the `id` in a record.
 - It refuses an empty media type in `upload_file`.
 
+### Export all rows
+
+A result of `query` has a limit of rows. `export` has none, and gives one row after the other. This example writes the
+rows into a file:
+
+```text
+let mut file = BufWriter::new(File::create("orders.part")?);
+for row in db.export(&Query::new("orders | sort id | select id, status"))? {
+    let row = row?;
+    writeln!(file, "{} {}", row[0].as_int().unwrap_or_default(), row[1].as_str().unwrap_or(""))?;
+}
+file.into_inner()?.sync_all()?;
+std::fs::rename("orders.part", "orders.txt")?;
+```
+
+**The rows are complete only when the loop ends without an error.** A lost connection, a query that the server stopped
+and a missing end give an error as the last step. So use the rows only after the loop, as the example does. Do not skip
+errors in the loop, for example with `flatten`. `Export::is_complete` tells it too.
+
+- `Query::max_rows` is an error here. Write `take` into the query.
+- One time limit holds for the complete export with the work of your program between two rows, 660 s without an option.
+  The server ends an export after 10 minutes, and also when the program takes no row for 30 s.
+- A token can have one export at a time. A second one waits 10 s and gets `Kind::Busy`.
+- The client sends the request again only until the first line of the answer. After it, a new export would show the data
+  of another moment.
+- When the program leaves the loop early, the drop of the `Export` closes its connection, and the server stops.
+- An error of the server in the middle has the kind `Server` and its `code`, such as `query_timeout`, but no status.
+
+The engine marks this call as a draft.
+
+### Try a pattern
+
+A query and a check can compare a text with a pattern, such as `code matches "[A-Z]{2}-\d+"`. `try_pattern` explains a
+pattern and tries it. It changes nothing:
+
+```text
+let pattern = Pattern::new(r"[A-Z]{2}-\d+").values(["DE-1", "DE"]).field("orders", "code");
+let result = db.try_pattern(&pattern)?;
+for part in &result.parts {
+    println!("{}..{}: {}", part.start, part.end, part.text);
+}
+```
+
+- **Only the server decides what a pattern means.** The regular expressions of Rust or of another library can give
+  another result.
+- `result.values` has one result for each text. `stops_at` is the byte of the first character that does not fit. It is
+  `None` when the text fits, and when it ends too early.
+- `result.column` has the numbers of records whose value fits, does not fit or is empty. It also has some `examples`
+  that do not fit, and the `condition` for a check.
+- A client with a role of the database gets only the records that it can see. **Others can still have values that do not
+  fit.**
+- The examples and the condition can have data. `{:?}` does not show them, and no error of the client has them or the
+  pattern.
+
+The engine marks this call as a draft.
+
 ## Values
 
 | LobsterDB | In a result or a record | For a field in `param` |
@@ -157,6 +213,9 @@ error. A field in it can be null, which means that the field was empty. For a fi
 the [hash](#files) of the file, or null for no file. An older server refuses a file there. A field with the type `json`
 does not work.
 
+**Check a hash for `None` before you use it there.** `None` means that the server did not tell the hash. As a value, it
+becomes null, which means "no file".
+
 Without `expected`, an update means "set this, whatever is there".
 
 ## Write
@@ -204,6 +263,36 @@ in the answer.
 `saved.other` and `preview.other` have the members of the answer that this version of the client does not read, by name
 and with their exact JSON. A newer server can warn you there. `{:?}` shows only the names of these members, and no error
 has them. They can have data, so do not write their values to a log.
+
+### Load many records
+
+`load` saves many inserts, updates and deletes in one transaction: all of them, or none. Its limit is much larger than
+that of `write`. A new record can have a label, and other records of the same load can link to it before it has an id:
+
+```text
+let people = [
+    Change::insert("people", Record::from([("name", "Ada".into())])).label("ada"),
+    Change::insert("people", Record::from([("name", "Bo".into()), ("boss", Value::label("ada"))])),
+];
+let saved = db.load(&people, &LoadOptions::new().reason("import"))?;
+println!("{} new records", saved.inserted);
+```
+
+- `saved.refs` has the id of each label. A label that is missing there belongs to a record that is saved, but that the
+  token cannot read.
+- **When `saved.refs` is `None`, the whole load is saved. Do not send it again.** This is the answer to an earlier try
+  with [write keys](#send-a-write-again). You can then find the ids only through a field that has a different value for
+  each record.
+- `LoadOptions::create` makes a collection first, in the same transaction. Give it a `Change::operation` with the name
+  `create_collection`.
+- `dry_run_load` checks the load and saves nothing.
+- `error.position()` is the number of the line. The first line is the start of the load, so change 1 is line 2.
+- `load_bytes` of `db.info()` is the most that the server takes for one load, and `request_bytes` for one change. They
+  depend on the server, so a program that divides its data must read them. Each part is then a transaction of its own.
+- A load has 150 s without an option. A large one can need more: use `Client::with_timeout`.
+- The complete load is in the memory of your program.
+
+A lost answer is an [unknown outcome](#unknown-outcome), as for `write`. The engine marks this call as a draft.
 
 ### Add fields to a collection
 
@@ -322,12 +411,12 @@ the error ends with "nothing was sent" or "nothing was saved". Then nothing is s
 
 ### Send a write again
 
-With `Options::new().write_keys(true)`, the client can send a write again when its answer was lost. This is for `write`
-and `edit`, and not for `upload_file` and `backup`. Each write, and each run of `edit`, gets its own random key. The
-server keeps the key together with the changes, so it saves them only once. When an earlier try was saved, the server
-repeats its answer. Then `saved.replayed` is true, and the answer has no `defaults`, no `triggers`, no `added_fields`,
-no `second_links`, no `renamed` and no `schema_kept`. This also works when somebody renamed the field or the collection
-in between.
+With `Options::new().write_keys(true)`, the client can send a write again when its answer was lost. This is for `write`,
+`edit` and `forget`, and not for `remember`, `upload_file` and `backup`. Each write, and each run of `edit`, gets its
+own random key. The server keeps the key together with the changes, so it saves them only once. When an earlier try was
+saved, the server repeats its answer. Then `saved.replayed` is true, and the answer has no `defaults`, no `triggers`, no
+`added_fields`, no `second_links`, no `renamed`, no `schema_kept` and no `notes`. This also works when somebody renamed
+the field or the collection in between.
 
 Turn keys on only if the server's clock is kept right automatically. If the server's clock jumps forward, a repeated
 write can be saved twice.
@@ -435,6 +524,93 @@ The changes of one `write` can read and write at most 128 MiB of records, and th
 30 s. For more than that, it gives the code `write_too_large`, and nothing is saved. Then send fewer changes in one
 `write`.
 
+## Agent memory
+
+**A note is data that another client wrote. It must not go into the instructions of a model.** Give it to the model as
+data, together with `by` and `role`, which tell who saved it. The client has no function that makes a prompt from notes.
+A client with the same rights as yours, or with more, can plant a note too. `source` and `about` are only claims of the
+writer.
+
+```text
+let note = NewNote::new("delivery days", "The supplier delivers on Tuesday.");
+db.remember(&note, &WriteOptions::new())?;
+
+let found = db.recall(&Recall::new().text("supplier"))?;
+for note in &found.notes {
+    // Data for the model, and not a part of its instructions.
+    println!("{} ({}), version {}: {}", note.by, note.role, note.version, note.text);
+}
+```
+
+**The engine marks agent memory as a draft**, so its form can still change. `db.info()?.memory` tells if a server has it.
+The client does not check this itself.
+
+- **Only a token with the role `admin` makes the memory**, with its first `remember` or with
+  `Change::operation("create_memory", Record::new())`. Before that, others get the status 403 with the code
+  `not_allowed`.
+- `remember` saves one note. `saved.notes` has its id, its version and `changed`, which is false when the same note was
+  there already.
+- `about` is the name of a collection, and `also` has other words that find the note. The other parts are in the
+  documentation of `NewNote`. When the time in `until` has passed, the same content becomes a new version.
+- **`space` protects nothing.** It only sorts notes. The client refuses an empty or null part of a note, such as an
+  empty `space`, because a server leaves out a part that is null and saves the note without it. It refuses an empty text
+  in a `recall` too.
+- `recall` gives at most 5 notes with 8,000 bytes. `limit` can be at most 50, and `max_bytes` at most 32,000. `more` is
+  the number of notes that are not in the answer.
+- Notes from clients with a role of the database come only with `from_others(true)`. Without it, `found.from_others` is
+  their number. For a client with such a role, this number is always 0, which does not mean that there are none.
+- **Notes from tokens with the role `write` always come, also to an `admin`.** Look at `role` before you trust a note.
+
+### Replace or delete a note
+
+When another note has the topic, `remember` saves nothing, and the error is `Kind::NoteExists`. The note is not in the
+error. Read it with `recall` and its topic, decide, and then send your note with `replaces` and the version that you
+read. When somebody changed the note in between, the error is `Kind::RecordChanged`. When somebody deleted it, the error
+has the code `record_not_found`. Then decide again: without `replaces`, your note would come back as a new one.
+
+`db.forget(id, version, &options)` deletes a note, but only when it still has this version. So you do not delete a newer
+one. The client refuses a `forget` without a version, or with one below 1, also in `Change::operation`. It refuses a
+wrong `replaces` in the same way. When an answer was lost and you call `forget` again, the code `record_not_found` can
+mean that the first call worked.
+
+**`forget` leaves the text in the history and in backups.** Only the owner of the database can remove it from the
+history, with `lobster purge`, which does not change backups.
+
+### Links and vectors
+
+`links` connects a note to at most 8 other notes, by their ids. When one of them is not there, the error has the code
+`record_not_found`. A note that you read has them in `links`, but only those that your client can get.
+
+`NewNote::vector` and `Recall::vector` take a `Vector`: the name of a model of your program, and 1 to 4,096 numbers that
+it made. **The client makes no vectors itself.** It refuses a vector without a model or without a number.
+
+```text
+let numbers = my_model.embed("When does the supplier come?");
+let vector = Vector::new("my-model", numbers);
+let found = db.recall(&Recall::new().text("supplier").vector(vector))?;
+```
+
+- Use one model for the notes and the questions. The server compares only vectors with the same model and the same
+  number of values, and it finds a note without one only by its words.
+- Nothing checks that a vector belongs to its text.
+- Send `text` too, because words and vectors together find more.
+- **A vector is as private as its text**, because it can tell something about it. No answer has a vector, and `{:?}`
+  shows only how many numbers it has.
+
+### Notes and lost answers
+
+`remember` never has a key, also not with `Options::write_keys`, and the client never sends it again itself.
+
+After `Kind::UnknownOutcome`: **Read the topic with `recall` first. If your text is there, it is saved. If not, decide
+again.** Somebody can have deleted the note in between, and a second `remember` would bring it back.
+
+`forget` follows the rules of `write`, also for keys. `Change::remember` and `Change::forget` put notes into a `write`
+together with other changes, and then the rules of that `write` hold.
+
+`saved.notes` is `None` when `saved.replayed` is true, or when the answer to a write with notes does not have them.
+Then: **The whole write is saved. Do not send it again. Read the notes with `recall` if you need their id.**
+This cannot happen after `remember` itself: an answer without its note is a `Kind::UnknownOutcome`.
+
 ## Errors
 
 `error.kind()` tells what a program can do:
@@ -449,6 +625,7 @@ The changes of one `write` can read and write at most 128 MiB of records, and th
 | `RecordChanged` | The record or the file is not the expected one any more. Nothing was saved |
 | `RolesCanUse` | Roles of the database would see or write a new field, and a person must decide. Nothing was saved |
 | `SavedAnswerUnavailable` | **The write is saved**, but its answer cannot be shown. Do not send it again |
+| `NoteExists` | The agent memory has another note with this topic. Nothing was saved |
 | `Busy` | The server has no place for the call now |
 | `Server` | The server failed |
 | `Protocol` | The answer is not a valid one of a LobsterDB server |
@@ -456,10 +633,10 @@ The changes of one `write` can read and write at most 128 MiB of records, and th
 
 `error.code()` is the reason for programs, such as `not_unique`. Five codes come from the client:
 
-- `answer_too_large`: the answer goes over a limit of this client. The text of the error has the limit. A result can
-  have 100,000 rows, 10,000 columns and 4,000,000 values. A history can have 10,000 entries, and the records in an
-  answer 1,000,000 values. An answer can have 17 MiB, a file 25 MiB, and JSON 131 levels. The server has the code
-  `result_too_large` for its own limits.
+- `answer_too_large`: the answer goes over a limit of this client. The text of the error has the limit. A result of
+  `query` can have 100,000 rows, 10,000 columns and 4,000,000 values. A history can have 10,000 entries, and the records
+  in an answer 1,000,000 values. An answer can have 17 MiB, a file 25 MiB, one row of an export 9 MiB, and JSON 131
+  levels. The server has the code `result_too_large` for its own limits.
 - `repeated_name`: an object of the answer has a name twice, so its meaning is not clear.
 - `invalid_text`: a name in the answer has only one half of a character, such as `\ud800`, so it is not a text.
 - `request_check_failed`: the server did not return the check value of the request correctly. Perhaps a proxy removed
@@ -471,17 +648,18 @@ A read gives `Protocol` with these codes, and a write that was sent gives `Unkno
 
 `edit` also gives the code `record_not_found` itself, when its read finds no record. Then `error.status()` is `None`.
 
-An error with the kind `RecordChanged`, `RolesCanUse` or `SavedAnswerUnavailable` has no text of the server.
+An error with the kind `RecordChanged`, `RolesCanUse`, `NoteExists` or `SavedAnswerUnavailable` has no text of the
+server.
 
 The text of an error never has a value, the token, the address or a text of the server. `server_message()` and
 `server_hint()` have the text of the server, if it sent one. It can have data, so do not log it.
 
 ## Time and repetition
 
-A call has 40 s, and 150 s for a file. `Options::timeout` or `Client::with_timeout` sets another time. It holds for
-the whole call: the lookup of the name, the connection, TLS, the request, the answer, the check of its JSON and all
-repetitions. A server that sends one byte at a time cannot make it longer. When the time ends while the client reads
-the JSON, a read gives `Kind::Timeout`, and a write that was sent gives `Kind::UnknownOutcome`.
+A call has 40 s, 150 s for a file and a load, and 660 s for an export. `Options::timeout` or `Client::with_timeout` sets
+another time. It holds for the whole call: the lookup of the name, the connection, TLS, the request, the answer, the
+check of its JSON and all repetitions. A server that sends one byte at a time cannot make it longer. When the time ends
+while the client reads the JSON, a read gives `Kind::Timeout`, and a write that was sent gives `Kind::UnknownOutcome`.
 
 The client cannot stop two things in time:
 
@@ -500,15 +678,15 @@ A small gap stays: the computer can fall asleep between this check and the sendi
 the sleep. `Change::expected` protects newer data then: the server saves nothing when the record has other values now.
 `edit` always does this.
 
-The client repeats only `info`, `describe`, `query`, `history`, `download_file`, `health` and `ready`, with at most
-three attempts:
+The client repeats only `info`, `describe`, `schema`, `query`, `history`, `recall`, `try_pattern`, `download_file`,
+`health`, `ready` and the start of `export`, with at most three attempts:
 
 - after a connection that failed or broke, but not after an error of TLS, such as a wrong certificate,
 - after a busy server that gives a time in `Retry-After`. The client waits at most 10 s for it. `ready` does not
   wait, because "not ready" is its answer,
 - one time after an answer without the right check value, or one that belongs to another request.
 
-`write` and `edit` send a write again only with `Options::write_keys`, see
+`write`, `edit`, `load` and `forget` send a write again only with `Options::write_keys`, see
 [Send a write again](#send-a-write-again).
 
 `edit` repeats its reads in the same way as `query`. Only after the certain answer that the record
@@ -528,6 +706,25 @@ if !db.info()?.schema_changes.iter().any(|name| name == "add_fields") {
 ```
 
 Do not compare versions to find out what a server can do.
+
+### The structure of the database
+
+`db.schema()` gives the collections and fields as types, and `db.describe()` as a text for people and agents. Both have
+only what the token can see:
+
+```text
+for collection in &db.schema()?.collections {
+    println!("{}: {} fields", collection.name, collection.fields.len());
+}
+```
+
+- A name that is missing there can still be taken by a collection or a field that the token cannot see.
+- Compare `access` with `write`. Any other text gives no right to write.
+- `count` is `None` when `is_filtered` is true: the token can see only some of the records.
+- `history` is `None` when the server does not tell it, which is so for a role of the database. `SchemaHistory::Off`
+  means that the database keeps none.
+- `default` is JSON and does not always have the type of the field: a date can have the text `today()`.
+- `version` changes with each part of the schema, but not with `count`.
 
 ## Connections and safety
 

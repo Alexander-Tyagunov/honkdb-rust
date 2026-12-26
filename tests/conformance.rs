@@ -6,7 +6,7 @@
 //! The client shows an answer with its own types, so a test sees less than the bytes of the answer:
 //! - It does not see the headers, apart from the name and the hash of a file. The client checks the others itself.
 //! - It does not see `state`, the `types` of a write and `detail`, because the client does not give them.
-//! - Of `/v1/info`, it sees only `schema_changes` and how long the server keeps the key of a write.
+//! - Of `/v1/info`, it sees only `schema_changes`, `memory` and how long the server keeps the key of a write.
 //! - An amount is equal to another text of the same number, such as `24.5` and `24.50`.
 #![allow(clippy::expect_used, clippy::indexing_slicing, clippy::panic, clippy::unwrap_used)]
 
@@ -21,14 +21,15 @@ use common::real::RealServer;
 use common::{Reply, Request, SAVED, Server, TOKEN};
 use lobsterdb::{
     AddedField, Change, Client, Decimal, Error, ExpectedFile, FileHash, FilePlace, HistoryRequest,
-    Kind, NewFile, Param, Query, QueryResult, Record, Renamed, Roles, SecondLink, State, Value,
-    WriteOptions,
+    Kind, LoadOptions, NewFile, NewNote, Note, Param, Pattern, PatternResult, Query, QueryResult,
+    Recall, Record, Renamed, Roles, SavedNote, Schema, SchemaField, SchemaHistory, SecondLink,
+    State, Until, Value, Vector, WriteOptions,
 };
 use serde_json::value::RawValue;
 use serde_json::{Value as Json, json};
 
 /// The version of the cases that this file knows.
-const VERSION: &str = "1.7";
+const VERSION: &str = "1.12";
 
 /// The header with the key of a write.
 const KEY: &str = "Idempotency-Key";
@@ -39,10 +40,11 @@ const OWN_CHECK: &str =
     "the client makes its own check value. tests/safety.rs and tests/server.rs test it";
 const OWN_TOKEN: &str = "the client sends its token only in the usual header";
 const NOT_SHOWN: &str = "the client does not give this part of the answer to a caller";
+const ALWAYS_TOKEN: &str = "the client always sends a token to this route";
 const OWN_JSON: &str = "the client writes the JSON itself, so it cannot send this body";
 const OWN_LIMIT: &str = "the client refuses this input before it sends it";
 const OWN_TYPE: &str = "the client always sends the type of a decimal or a float in its right form";
-/// [`the_client_refuses_these_cases_itself`] sends these, and those with the next three reasons.
+/// [`the_client_refuses_these_cases_itself`] sends these, and those with the other reasons that say so.
 const OWN_EXPECTED: &str = "the client refuses an `expected` without a field before it sends it";
 const OWN_ID: &str = "the client refuses this id before it sends it";
 const OWN_FILL: &str = "the client refuses a `fill` that is null before it sends it";
@@ -50,6 +52,10 @@ const OWN_HASH: &str = "the client refuses this hash before it sends it";
 /// `the_two_parts_of_a_comparison_go_together` in tests/files.rs tests it.
 const OWN_COMPARISON: &str =
     "the client always writes both parts of a comparison itself, and only for an upload";
+const OWN_BLANK: &str = "the client refuses an empty part of a note or a recall before it sends it";
+const OWN_ROWS: &str = "the client refuses `max_rows` for an export before it sends it";
+const OWN_VERSION: &str = "the client refuses to delete a note without its version";
+const NO_NULL: &str = "a caller leaves a part out, and cannot send null in its place";
 const NUMBER_ID: &str = "an id is an integer here, so it cannot have a zero in front";
 const NO_KEY: &str = "the client makes its own Idempotency-Key";
 const OTHER_CASE: &str = "it looks at the result of a case that the client cannot send";
@@ -57,7 +63,6 @@ const OTHER_CASE: &str = "it looks at the result of a case that the client canno
 /// Each case that does not run, with its file and the reason. Each other case runs.
 const SKIPPED: &[(&str, &str, &[&str])] = &[
     ("add_fields", NO_KEY, &["add fields: the same request again"]),
-    ("add_fields", NO_CALL, &["add fields: not in a load"]),
     ("add_fields", OWN_FILL, &["add fields: null as the fill"]),
     ("connection", NOT_SHOWN, &["the address of the server"]),
     (
@@ -110,12 +115,6 @@ const SKIPPED: &[(&str, &str, &[&str])] = &[
             "old values: null for a missing record",
             "old values: null for a hidden record",
             "old values: null for a visible record",
-        ],
-    ),
-    (
-        "expected",
-        NO_CALL,
-        &[
             "old values: no field in a load",
             "old values: null in a load",
             "old values: no field in a load before a delete",
@@ -125,24 +124,9 @@ const SKIPPED: &[(&str, &str, &[&str])] = &[
             "old values: null for a visible record in a load",
         ],
     ),
-    (
-        "export",
-        NO_CALL,
-        &[
-            "export: rows and an end",
-            "export: no rows",
-            "export: only the records of the role",
-            "export: a hidden collection",
-            "export: a missing collection",
-            "export: a hidden and a missing record",
-            "export: a wrong query",
-            "export: a member of another call",
-            "export: an unknown member",
-            "export: earlier data needs write",
-            "export: earlier data and a role",
-            "export: no token",
-        ],
-    ),
+    ("export", OWN_ROWS, &["export: a member of another call"]),
+    ("export", OWN_JSON, &["export: an unknown member"]),
+    ("export", ALWAYS_TOKEN, &["export: no token"]),
     (
         "files",
         OWN_COMPARISON,
@@ -156,77 +140,36 @@ const SKIPPED: &[(&str, &str, &[&str])] = &[
         ],
     ),
     ("files", OWN_HASH, &["an empty header", "a hash with capital letters"]),
-    ("hidden_schema", NO_CALL, &["the schema of a role"]),
     (
         "load",
-        NO_CALL,
+        OWN_JSON,
         &[
-            "load: a dry run saves nothing",
-            "load: all kinds of changes",
-            "load: no end of the last line",
-            "load: only the first line",
             "load: a wrong line in the middle",
-            "load: a rule that fails",
-            "load: a value two times",
-            "load: a number for an amount",
-            "load: other values than expected",
-            "load: a change of the schema",
             "load: a member two times",
             "load: an unknown member at the start",
             "load: no first line",
             "load: an empty line",
             "load: a line that is too long",
-            "load: nothing from a load that failed",
-            "load: a token that only reads",
-            "load: no change for a role",
-            "load: a record of somebody else",
-            "load: a missing record",
-            "load: a hidden collection",
-            "load: hidden before old values",
         ],
     ),
-    (
-        "labels",
-        NO_CALL,
-        &[
-            "a dry run with labels",
-            "a role cannot create a collection",
-            "a role gets the same for a hidden name",
-            "an unknown member in create",
-            "a collection and labels",
-            "a collection that exists",
-            "a label that no line has",
-            "a label of another collection",
-            "a label two times",
-            "a label and an id",
-            "a label with another character",
-            "a link to no record",
-            "a role gets its labels",
-            "labels with a key",
-            "no labels in a repeated answer",
-        ],
-    ),
+    ("labels", NO_KEY, &["no labels in a repeated answer"]),
     ("labels", NOT_SHOWN, &["the server has labels"]),
     (
-        "labels",
-        OTHER_CASE,
+        "memory",
+        OWN_BLANK,
         &[
-            "no collection after a dry run",
-            "the links are there",
-            "a label in a write",
-            "only complete loads are there",
+            "memory: an empty space",
+            "memory: a blank space",
+            "memory: an empty also",
+            "memory: a blank source",
+            "memory: an empty space in a recall",
         ],
     ),
-    (
-        "load",
-        OTHER_CASE,
-        &[
-            "load: nothing after the dry run",
-            "load: the records are there",
-            "load: no part of a load that failed",
-        ],
-    ),
-    ("rename", NO_CALL, &["rename: not in a load"]),
+    ("memory", OWN_VERSION, &["memory: delete needs the version"]),
+    ("memory", NO_NULL, &["memory: null is a missing member"]),
+    ("memory", OWN_JSON, &["memory: an unknown member of a recall"]),
+    ("pattern", OWN_JSON, &["an unknown member"]),
+    ("pattern", ALWAYS_TOKEN, &["no token"]),
     // tests/write_keys.rs and tests/rename_server.rs test these with a key of the client.
     (
         "rename",
@@ -240,7 +183,7 @@ const SKIPPED: &[(&str, &str, &[&str])] = &[
             "rename: the write from before without the role",
         ],
     ),
-    ("repeat", NO_CALL, &["a load with the key", "a load", "the same load again"]),
+    ("repeat", NO_KEY, &["a load with the key", "a load", "the same load again"]),
     (
         "repeat",
         NO_KEY,
@@ -266,12 +209,13 @@ const SKIPPED: &[(&str, &str, &[&str])] = &[
         ],
     ),
     ("repeat", OTHER_CASE, &["it is there one time", "the first one goes away", "a purge"]),
-    ("request_check", NO_CALL, &["an export", "no such route"]),
+    ("request_check", NO_CALL, &["no such route"]),
     ("request_check", NOT_SHOWN, &["the server supports the check"]),
     (
         "request_check",
         OWN_CHECK,
         &[
+            "an export",
             "a read",
             "another value",
             "a foreign host",
@@ -336,33 +280,15 @@ const SKIPPED: &[(&str, &str, &[&str])] = &[
             "a new record with the id 0",
         ],
     ),
-    (
-        "schema",
-        NO_CALL,
-        &[
-            "the schema for a reader",
-            "the schema for a writer",
-            "the schema without a token",
-            "the schema with another method",
-        ],
-    ),
-    ("tokens", "the client always sends a token to this route", &["no token"]),
+    ("schema", ALWAYS_TOKEN, &["the schema without a token"]),
+    ("schema", NO_CALL, &["the schema with another method"]),
+    ("tokens", ALWAYS_TOKEN, &["no token"]),
     (
         "tokens",
         OWN_TOKEN,
         &["a token in the address", "a token in a cookie", "another scheme", "two tokens"],
     ),
     ("tokens", NO_CALL, &["write cannot read the metrics"]),
-    (
-        "values",
-        NO_CALL,
-        &[
-            "numbers in json: read a long fraction",
-            "numbers in json: read a whole number above 2^64",
-            "numbers in json: read a zero with a minus",
-            "numbers in json: read an exponent",
-        ],
-    ),
     (
         "values",
         OWN_TYPE,
@@ -387,6 +313,7 @@ const SKIPPED: &[(&str, &str, &[&str])] = &[
 /// Cases that run without their `Idempotency-Key`, because the client makes its own one. Each is the first write with its
 /// key, so the answer is the same without it, and later cases need what it saves.
 const WITHOUT_KEY: &[(&str, &str)] = &[
+    ("labels", "labels with a key"),
     ("add_fields", "add fields: a fill"),
     ("rename", "rename: a field, and a record with the new name"),
     ("rename", "rename: a write before the next renames"),
@@ -486,6 +413,9 @@ fn param(json: &Json) -> Param {
         return json["value"].as_f64().unwrap().into();
     }
     let text = json["value"].as_str().unwrap();
+    if json["type"] == "int" {
+        return text.parse::<i64>().unwrap().into();
+    }
     match json["type"].as_str().unwrap().split_once(' ') {
         Some(("money", currency)) => Param::money(currency, text.parse().unwrap()),
         Some(("link", collection)) => Param::link(collection, text.parse().unwrap()),
@@ -505,23 +435,46 @@ fn joined_parts(case: &Json) -> String {
     list(&case["parts"]).iter().map(part).collect()
 }
 
+type Members = BTreeMap<String, Box<RawValue>>;
+
+/// Makes a change from its JSON. Each value keeps its text.
+fn exact_change(json: &str) -> Change {
+    let mut members: Members = serde_json::from_str(json).unwrap();
+    let op: String = serde_json::from_str(members.remove("op").unwrap().get()).unwrap();
+    Change::operation(op, exact_record(&members))
+}
+
+fn exact_record(members: &Members) -> Record {
+    let exact = |raw: &RawValue| Value::from(lobsterdb::Json::parse(raw.get()).unwrap());
+    members.iter().map(|(name, raw)| (name.as_str(), exact(raw))).collect()
+}
+
+/// Reads the start and the changes of a load, and if it is a dry run.
+fn exact_load(body: &str) -> (Vec<Change>, LoadOptions, bool) {
+    let mut lines = body.lines();
+    let mut head: Members = serde_json::from_str(lines.next().unwrap()).unwrap();
+    let is_dry_run = head.remove("dry_run").is_some_and(|raw| raw.get() == "true");
+    let mut options = LoadOptions::new();
+    if let Some(reason) = head.remove("reason") {
+        options = options.reason(serde_json::from_str::<String>(reason.get()).unwrap());
+    }
+    if let Some(create) = head.remove("create") {
+        let members: Members = serde_json::from_str(create.get()).unwrap();
+        options = options.create(Change::operation("create_collection", exact_record(&members)));
+    }
+    assert!(head.is_empty());
+    (lines.map(exact_change).collect(), options, is_dry_run)
+}
+
 /// Reads the changes from the bytes of a case, and if it is a dry run. Each value keeps its text, such as a number
 /// with 309 digits.
 fn exact_changes(body: &str) -> (Vec<Change>, bool) {
-    type Members = BTreeMap<String, Box<RawValue>>;
     let mut body: Members = serde_json::from_str(body).unwrap();
     let changes = body.remove("changes").unwrap();
-    let changes: Vec<Members> = serde_json::from_str(changes.get()).unwrap();
+    let changes: Vec<Box<RawValue>> = serde_json::from_str(changes.get()).unwrap();
     let is_dry_run = body.remove("dry_run").is_some_and(|raw| raw.get() == "true");
     assert!(body.is_empty());
-    let change = |mut members: Members| {
-        let op: String = serde_json::from_str(members.remove("op").unwrap().get()).unwrap();
-        let exact = |raw: &RawValue| Value::from(lobsterdb::Json::parse(raw.get()).unwrap());
-        let members: Record =
-            members.iter().map(|(name, raw)| (name.as_str(), exact(raw))).collect();
-        Change::operation(op, members)
-    };
-    (changes.into_iter().map(change).collect(), is_dry_run)
+    (changes.iter().map(|change| exact_change(change.get())).collect(), is_dry_run)
 }
 
 /// Decodes `%C3%A4` and the like.
@@ -570,7 +523,12 @@ fn send(db: &Client, case: &Json) -> Result<Json, Error> {
             let info = db.info()?;
             let seconds = info.key_life.map(|life| life.as_secs());
             let idempotency = seconds.map(|seconds| json!({ "seconds": seconds }));
-            Ok(json!({ "schema_changes": info.schema_changes, "idempotency": idempotency }))
+            let mut shown =
+                json!({ "schema_changes": info.schema_changes, "idempotency": idempotency });
+            if info.memory {
+                shown["memory"] = true.into();
+            }
+            Ok(shown)
         }
         ("POST", "/v1/query") => {
             only(&["max_rows", "params", "query"]);
@@ -583,6 +541,55 @@ fn send(db: &Client, case: &Json) -> Result<Json, Error> {
             }
             db.query(&query).map(|result| shown_result(&result))
         }
+        ("GET", "/v1/schema") => db.schema().map(|schema| shown_schema(&schema)),
+        ("POST", "/v1/export") => {
+            only(&["max_rows", "params", "query"]);
+            let mut query = Query::new(body["query"].as_str().unwrap());
+            for (name, json) in body["params"].as_object().into_iter().flatten() {
+                query = query.param(name, param(json));
+            }
+            if let Some(rows) = body["max_rows"].as_u64() {
+                query = query.max_rows(rows.try_into().unwrap());
+            }
+            let mut export = db.export(&query)?;
+            let mut text =
+                format!("{}\n", json!({ "columns": export.columns(), "types": export.types() }));
+            let mut count = 0;
+            for row in export.by_ref() {
+                let row: Vec<String> = row?.iter().map(exported).collect();
+                text.push_str(&format!("[{}]\n", row.join(",")));
+                count += 1;
+            }
+            assert!(export.is_complete());
+            text.push_str(&format!("{{\"end\":true,\"rows\":{count}}}\n"));
+            Ok(json!({ "text": text }))
+        }
+        ("POST", "/v1/load") => {
+            let (changes, options, is_dry_run) = exact_load(&joined_parts(case));
+            if is_dry_run {
+                let result = db.dry_run_load(&changes, &options)?;
+                assert!(result.other.is_empty() && result.roles_changed.is_none());
+                return Ok(json!({
+                    "committed": false,
+                    "dry_run": true,
+                    "inserted": result.inserted,
+                    "updated": result.updated,
+                    "deleted": result.deleted,
+                }));
+            }
+            let result = db.load(&changes, &options)?;
+            assert!(result.other.is_empty() && !result.replayed);
+            let mut shown = shown_change(result.change);
+            shown["inserted"] = result.inserted.into();
+            shown["updated"] = result.updated.into();
+            shown["deleted"] = result.deleted.into();
+            let refs = result.refs.unwrap();
+            if !refs.is_empty() {
+                let ids = refs.iter().map(|(label, id)| (label.clone(), id.to_string().into()));
+                shown["refs"] = Json::Object(ids.collect());
+            }
+            Ok(shown)
+        }
         ("POST", "/v1/write") if case.get("parts").is_some() => {
             let (changes, is_dry_run) = exact_changes(&joined_parts(case));
             if is_dry_run {
@@ -593,10 +600,14 @@ fn send(db: &Client, case: &Json) -> Result<Json, Error> {
             Ok(shown_change(result.change))
         }
         ("POST", "/v1/write") => {
-            only(&["changes", "dry_run"]);
+            only(&["changes", "dry_run", "reason"]);
             let changes: Vec<Change> = list(&body["changes"]).iter().map(change).collect();
+            let mut options = WriteOptions::new();
+            if let Some(reason) = body.get("reason") {
+                options = options.reason(reason.as_str().unwrap());
+            }
             if body["dry_run"] == true {
-                let result = db.dry_run(&changes, &WriteOptions::new())?;
+                let result = db.dry_run(&changes, &options)?;
                 let records = result.records.iter().map(|record| {
                     let mut shown = json!({
                         "collection": record.collection,
@@ -633,10 +644,11 @@ fn send(db: &Client, case: &Json) -> Result<Json, Error> {
                     shown["roles_changed"] = json!(roles);
                 }
                 assert!(!result.schema_kept);
+                show_notes(&mut shown, result.notes.as_deref().unwrap());
                 assert!(result.other.is_empty(), "{}: {result:?}", name(case));
                 return Ok(shown);
             }
-            let result = db.write(&changes, &WriteOptions::new())?;
+            let result = db.write(&changes, &options)?;
             // The server writes "0" for a new record without an id.
             let shown_id = |id: &Option<i64>| id.unwrap_or(0).to_string();
             let ids: Vec<String> = result.inserted_ids.iter().map(shown_id).collect();
@@ -659,6 +671,7 @@ fn send(db: &Client, case: &Json) -> Result<Json, Error> {
             if let Some(note) = result.note {
                 shown["note"] = note.into();
             }
+            show_notes(&mut shown, &result.notes.unwrap());
             assert!(
                 result.other.is_empty(),
                 "{}: new members {:?}",
@@ -666,6 +679,27 @@ fn send(db: &Client, case: &Json) -> Result<Json, Error> {
                 result.other.keys()
             );
             Ok(shown)
+        }
+        ("POST", "/v1/recall") => {
+            let result = db.recall(&recall(case))?;
+            Ok(json!({
+                "notes": result.notes.iter().map(shown_note).collect::<Json>(),
+                "more": result.more,
+                "from_others": result.from_others,
+            }))
+        }
+        ("POST", "/v1/pattern") => {
+            only(&["column", "pattern", "values"]);
+            let mut pattern = Pattern::new(body["pattern"].as_str().unwrap());
+            if body.get("values").is_some() {
+                let texts = list(&body["values"]).iter().map(|text| text.as_str().unwrap());
+                pattern = pattern.values(texts);
+            }
+            if let Some(column) = body.get("column") {
+                let name = |member: &str| column[member].as_str().unwrap().to_owned();
+                pattern = pattern.field(name("collection"), name("field"));
+            }
+            db.try_pattern(&pattern).map(|result| shown_pattern(&result))
         }
         ("POST", "/v1/history") => {
             only(&["collection", "id", "limit"]);
@@ -721,6 +755,101 @@ fn send(db: &Client, case: &Json) -> Result<Json, Error> {
         ("POST", "/v1/backup") => db.backup().map(|backup| json!({ "records": backup.records })),
         _ => panic!("{}: the client has no call for {method} {route}", name(case)),
     }
+}
+
+/// The JSON of a value in an export. A case has the exact text of a `json` value.
+fn exported(value: &Value) -> String {
+    match value {
+        Value::Json(json) => json.as_str().to_owned(),
+        Value::Decimal(value) => json!(value.as_str()).to_string(),
+        value => shown_value(value).to_string(),
+    }
+}
+
+/// Compares two exports. An amount can have another text of the same number.
+fn same_export(wanted: &str, got: &str) -> bool {
+    let same_value = |(wanted, got): (&Json, &Json)| {
+        let number = |json: &Json| json.as_str()?.parse::<Decimal>().ok();
+        wanted.is_string()
+            && (wanted == got || number(wanted).is_some_and(|n| Some(n) == number(got)))
+    };
+    let same_line = |(wanted, got): (&str, &str)| {
+        let read = |line: &str| serde_json::from_str::<Vec<Json>>(line).unwrap_or_default();
+        let (values, others) = (read(wanted), read(got));
+        let is_row = !values.is_empty() && values.len() == others.len();
+        wanted == got || (is_row && values.iter().zip(&others).all(same_value))
+    };
+    wanted.lines().count() == got.lines().count() && wanted.lines().zip(got.lines()).all(same_line)
+}
+
+fn shown_schema(schema: &Schema) -> Json {
+    let caller = &schema.caller;
+    let mut shown = json!({
+        "version": schema.version,
+        "zone": schema.zone,
+        "caller": { "name": caller.name, "role": caller.role, "database_role": caller.database_role },
+    });
+    if caller.can_remember {
+        shown["caller"]["can_remember"] = true.into();
+    }
+    match schema.history {
+        None => {}
+        Some(SchemaHistory::Off) => shown["history"] = Json::Null,
+        Some(SchemaHistory::Days(days)) => shown["history"] = json!({ "days": days }),
+        Some(SchemaHistory::Forever) => shown["history"] = json!({ "days": null }),
+        Some(_) => panic!("the client has a new form of the history"),
+    }
+    let collections = schema.collections.iter().map(|one| {
+        let computed = one.computed.iter().map(
+            |field| json!({ "name": field.name, "type": field.kind, "expression": field.expression }),
+        );
+        let checks = one.checks.iter().map(|check| {
+            let mut shown = json!({ "condition": check.condition });
+            if let Some(message) = &check.message {
+                shown["message"] = message.as_str().into();
+            }
+            shown
+        });
+        let mut shown = json!({
+            "name": one.name,
+            "access": one.access,
+            "is_filtered": one.is_filtered,
+            "count": one.count,
+            "fields": one.fields.iter().map(shown_field).collect::<Json>(),
+            "computed": computed.collect::<Json>(),
+            "checks": checks.collect::<Json>(),
+            "unique_together": one.unique_together,
+        });
+        if one.memory {
+            shown["memory"] = true.into();
+        }
+        shown
+    });
+    shown["collections"] = collections.collect();
+    shown
+}
+
+fn shown_field(field: &SchemaField) -> Json {
+    let mut shown = json!({
+        "name": field.name,
+        "type": field.kind,
+        "indexed": field.indexed,
+        "required": field.required,
+        "unique": field.unique,
+    });
+    if !field.choices.is_empty() {
+        shown["choices"] = json!(field.choices);
+    }
+    if let Some(default) = &field.default {
+        shown["default"] = serde_json::from_str(default.as_str()).unwrap();
+    }
+    for (member, text) in [("default_expression", &field.default_expression), ("auto", &field.auto)]
+    {
+        if let Some(text) = text {
+            shown[member] = text.as_str().into();
+        }
+    }
+    shown
 }
 
 /// Adds what a write or a dry run tells about new fields. The server leaves out an empty list.
@@ -788,6 +917,82 @@ fn show_renamed(shown: &mut Json, renamed: &[Renamed]) {
     shown["renamed"] = renamed.collect();
 }
 
+/// Makes the call for the body of a case. It fails for a member or a type that the client cannot send. Such a case
+/// belongs into [`SKIPPED`].
+fn recall(case: &Json) -> Recall {
+    let mut recall = Recall::new();
+    for (member, value) in case["json"].as_object().unwrap() {
+        let text = || value.as_str().unwrap();
+        let is_true = || value.as_bool().unwrap();
+        let number = || u32::try_from(value.as_u64().unwrap()).unwrap();
+        recall = match &**member {
+            "text" => recall.text(text()),
+            "topic" => recall.topic(text()),
+            "about" => recall.about(text()),
+            "space" => recall.space(text()),
+            "pinned" => recall.pinned(is_true()),
+            "from_others" => recall.from_others(is_true()),
+            "limit" => recall.limit(number()),
+            "max_bytes" => recall.max_bytes(number()),
+            "vector" => {
+                let values = list(&value["values"]).iter().map(|value| value.as_f64().unwrap());
+                recall.vector(Vector::new(value["model"].as_str().unwrap(), values))
+            }
+            _ => panic!("{}: no call has {member}", name(case)),
+        };
+    }
+    recall
+}
+
+/// Adds what a write or a dry run tells about its notes. The server leaves out an empty list.
+fn show_notes(shown: &mut Json, notes: &[SavedNote]) {
+    if notes.is_empty() {
+        return;
+    }
+    let notes = notes.iter().map(|note| {
+        let id = note.id.map(|id| id.to_string());
+        json!({ "id": id, "version": note.version, "changed": note.changed })
+    });
+    shown["notes"] = notes.collect();
+}
+
+fn shown_note(note: &Note) -> Json {
+    let mut shown = json!({
+        "id": note.id.to_string(),
+        "topic": note.topic,
+        "text": note.text,
+        "by": note.by,
+        "role": note.role,
+        "version": note.version,
+        "created": note.created.to_string(),
+        "updated": note.updated.to_string(),
+    });
+    for (member, text) in [
+        ("also", &note.also),
+        ("about", &note.about),
+        ("space", &note.space),
+        ("source", &note.source),
+    ] {
+        if let Some(text) = text {
+            shown[member] = text.as_str().into();
+        }
+    }
+    if note.pinned {
+        shown["pinned"] = true.into();
+    }
+    if let Some(until) = note.until {
+        shown["until"] = match until {
+            Until::Date(date) => date.to_string().into(),
+            Until::Timestamp(timestamp) => timestamp.to_string().into(),
+            _ => panic!("the client has a new form of the end of a note"),
+        };
+    }
+    if !note.links.is_empty() {
+        shown["links"] = note.links.iter().map(i64::to_string).collect::<Vec<_>>().into();
+    }
+    shown
+}
+
 fn shown_change(change: Option<i64>) -> Json {
     let mut shown = json!({ "committed": true });
     if let Some(change) = change {
@@ -805,6 +1010,7 @@ fn shown_value(value: &Value) -> Json {
         // `fits` compares the number, and not its text.
         Value::Decimal(value) => json!({ "$decimal": value.as_str() }),
         Value::String(value) => value.as_str().into(),
+        Value::Timestamp(value) => value.to_string().into(),
         Value::File(file) => json!({
             "name": file.name,
             "type": file.media_type,
@@ -813,6 +1019,40 @@ fn shown_value(value: &Value) -> Json {
         }),
         _ => panic!("a case has a type that this file does not show yet: {value:?}"),
     }
+}
+
+fn shown_pattern(result: &PatternResult) -> Json {
+    let fit = |fits: bool, stops_at: Option<usize>| {
+        let mut shown = json!({ "fits": fits });
+        if let Some(at) = stops_at {
+            shown["stops_at"] = at.into();
+        }
+        shown
+    };
+    let parts = result.parts.iter().map(
+        |part| json!({ "start": part.start, "end": part.end, "level": part.level, "text": part.text }),
+    );
+    let mut shown = json!({
+        "parts": parts.collect::<Json>(),
+        "values": result.values.iter().map(|one| fit(one.fits, one.stops_at)).collect::<Json>(),
+    });
+    if let Some(column) = &result.column {
+        let examples = column.examples.iter().map(|one| {
+            let mut shown = fit(one.fits, one.stops_at);
+            shown["id"] = one.id.to_string().into();
+            shown["value"] = one.value.as_str().into();
+            shown["cut"] = one.cut.into();
+            shown
+        });
+        shown["column"] = json!({
+            "fits": column.fits,
+            "breaks": column.breaks,
+            "empty": column.empty,
+            "examples": examples.collect::<Json>(),
+            "condition": column.condition,
+        });
+    }
+    shown
 }
 
 fn shown_record(record: &Record) -> Json {
@@ -857,9 +1097,14 @@ fn see(case: &Json, result: Result<Json, Error>) -> Seen {
         Ok(body) => return Seen { status: 200, body },
         Err(error) => error,
     };
-    let own = [("record_changed", Kind::RecordChanged), ("roles_can_use", Kind::RolesCanUse)];
-    let clear = [Kind::Auth, Kind::Request, Kind::RecordChanged, Kind::RolesCanUse, Kind::Busy];
-    assert!(clear.contains(&error.kind()), "{}: {error}", name(case));
+    let own = [
+        ("record_changed", Kind::RecordChanged),
+        ("roles_can_use", Kind::RolesCanUse),
+        ("note_exists", Kind::NoteExists),
+    ];
+    let is_own = own.iter().any(|(_, kind)| *kind == error.kind());
+    let is_clear = is_own || [Kind::Auth, Kind::Request, Kind::Busy].contains(&error.kind());
+    assert!(is_clear, "{}: {error}", name(case));
     for (code, kind) in own {
         assert_eq!(error.kind() == kind, error.code() == Some(code), "{}", name(case));
     }
@@ -925,7 +1170,13 @@ fn problems(case: &Json, got: &Seen) -> Vec<String> {
     check(wanted.get("code").is_none_or(|wanted| wanted == code), "code");
     check(wanted.get("json").is_none_or(|wanted| fits(wanted, &got.body, false)), "json");
     check(wanted.get("has").is_none_or(|wanted| fits(wanted, &got.body, true)), "has");
-    check(wanted.get("text").is_none_or(|wanted| *wanted == got.body["text"]), "text");
+    let is_same = |wanted: &Json| match (case["path"].as_str(), wanted.as_str()) {
+        (Some("/v1/export"), Some(wanted)) => {
+            got.body["text"].as_str().is_some_and(|got| same_export(wanted, got))
+        }
+        _ => *wanted == got.body["text"],
+    };
+    check(wanted.get("text").is_none_or(is_same), "text");
     for path in list(&wanted["lacks"]) {
         let path = format!("/{}", path.as_str().unwrap().replace('.', "/"));
         check(got.body.pointer(&path).is_none(), &format!("it has {path}"));
@@ -938,7 +1189,10 @@ fn problems(case: &Json, got: &Seen) -> Vec<String> {
             }
             "lobster-file-sha256" => check(got.body["sha256"] == *wanted, "the hash of the file"),
             // The client refuses a file with another type.
-            "content-type" => check(wanted == "application/octet-stream", "header content-type"),
+            "content-type" => {
+                let kinds = ["application/octet-stream", "application/x-ndjson"];
+                check(kinds.contains(&wanted.as_str().unwrap()), "header content-type");
+            }
             // This one is only for browsers.
             "content-security-policy" => {}
             // Without a key, no answer is a repeated one. `send` checks it.
@@ -954,10 +1208,15 @@ fn problems(case: &Json, got: &Seen) -> Vec<String> {
 /// The answer with a mark in place of the id that the client sent. An error can repeat it.
 fn without_id(case: &Json, seen: &Seen) -> Seen {
     let in_body = case["json"].pointer("/changes/0/id").and_then(Json::as_str);
-    let id = in_body.or_else(|| members_of(case["path"].as_str().unwrap()).get("id").copied());
+    let mut id = in_body.or_else(|| members_of(case["path"].as_str().unwrap()).get("id").copied());
+    let body = joined_parts(case);
+    if case["path"] == "/v1/load" {
+        let (_, last) = body.rsplit_once(r#""id": ""#).unzip();
+        id = last.and_then(|last| last.split('"').next());
+    }
     let mut seen = seen.clone();
     if let (Some(id), Some(message)) = (id, seen.body.pointer_mut("/error/message")) {
-        // The client drops the message of `record_changed` and `roles_can_use`.
+        // The client drops the message of `record_changed`, `roles_can_use` and `note_exists`.
         let Some(mut text) = message.as_str().map(str::to_owned) else { return seen };
         for word in ["record", "orders"] {
             text = text.replace(&format!("{word} {id}"), &format!("{word} $id"));
@@ -1041,8 +1300,15 @@ fn check_file(file: &str) {
             }
         }
         if let Some(other) = &other {
+            let without_version = |mut seen: Seen| {
+                // For a role, it is another text on each server.
+                if case["path"] == "/v1/schema" {
+                    seen.body["version"].take();
+                }
+                seen
+            };
             let second = other.send(case);
-            if second != got {
+            if without_version(second.clone()) != without_version(got.clone()) {
                 wrong.push(format!("hidden data changes the answer: {second:?}"));
             }
         }
@@ -1067,8 +1333,8 @@ macro_rules! files {
 }
 
 files!(
-    add_fields connection expected export files hidden hidden_schema labels load rate rename repeat request_check
-    requests schema tokens values
+    add_fields connection expected export files hidden hidden_schema labels load memory pattern rate rename repeat
+    request_check requests schema tokens values
 );
 
 /// The names of the files in the folder, in the order of the alphabet.
@@ -1136,7 +1402,10 @@ fn each_file_and_each_case_is_known() {
 #[test]
 fn the_client_refuses_these_cases_itself() {
     let server = Server::start(|request| Reply::json(request, SAVED));
-    let is_refused = |reason: &str| [OWN_EXPECTED, OWN_ID, OWN_FILL, OWN_HASH].contains(&reason);
+    let is_refused = |reason: &str| {
+        [OWN_EXPECTED, OWN_ID, OWN_FILL, OWN_HASH, OWN_BLANK, OWN_ROWS, OWN_VERSION]
+            .contains(&reason)
+    };
     for (file, _, names) in SKIPPED.iter().filter(|(_, reason, _)| is_refused(reason)) {
         let content = read_json(&format!("{file}.json"));
         for case in list(&content["cases"]).iter().filter(|case| names.contains(&name(case))) {
@@ -1184,7 +1453,24 @@ fn check_request(case: &Json, token: &str, request: &Request) {
             // The contract permits both forms of an id, and the client sends a number here.
             body["id"] = body["id"].to_string().into();
         }
-        assert_eq!(body, case["json"], "{name}");
+        let mut wanted = case["json"].clone();
+        let params = wanted.get_mut("params").and_then(Json::as_object_mut);
+        for param in params.into_iter().flat_map(|params| params.values_mut()) {
+            // The contract permits both forms of a whole number too.
+            if param["type"] == "int" {
+                *param = param["value"].as_str().unwrap().parse::<i64>().unwrap().into();
+            }
+        }
+        if path == "/v1/recall" {
+            // The client writes 1 as 1.0 here, which is the same number.
+            for json in [&mut body, &mut wanted] {
+                let values = json.pointer_mut("/vector/values").and_then(Json::as_array_mut);
+                for value in values.into_iter().flatten() {
+                    *value = value.as_f64().unwrap().into();
+                }
+            }
+        }
+        assert_eq!(body, wanted, "{name}");
     } else if path == "/v1/write" {
         // The client has its own order of the members and no spaces. But it must not shorten a number.
         let (got, wanted) = (request.text(), joined_parts(case));
@@ -1192,6 +1478,12 @@ fn check_request(case: &Json, token: &str, request: &Request) {
         assert_eq!(digits(got), digits(&wanted), "{name}");
         let json = |text: &str| serde_json::from_str::<Json>(text).unwrap();
         assert_eq!(json(got), json(&wanted), "{name}");
+    } else if path == "/v1/load" {
+        let lines = |text: &str| -> Vec<Json> {
+            text.lines().map(|line| serde_json::from_str(line).unwrap()).collect()
+        };
+        assert_eq!(lines(request.text()), lines(&joined_parts(case)), "{name}");
+        assert_eq!(request.header("Content-Type"), Some("application/x-ndjson"), "{name}");
     } else {
         assert_eq!(request.text(), joined_parts(case), "{name}");
     }
@@ -1236,18 +1528,26 @@ fn operations() -> BTreeMap<(String, String), bool> {
 #[test]
 fn the_client_repeats_exactly_the_reads_of_the_contract() {
     // Operations without a call in this client. A new one in the contract must come here or into the client.
-    let no_call =
-        [("GET", "/metrics"), ("GET", "/v1/schema"), ("POST", "/v1/export"), ("POST", "/v1/load")];
+    let no_call = [("GET", "/metrics")];
     let place = FilePlace::new("things", 1, "scan");
     let changes = [Change::delete("things", 1)];
     let none = WriteOptions::new();
     type Call<'a> = &'a dyn Fn(&Client) -> Result<(), Error>;
-    let calls: [Call<'_>; 12] = [
+    let note = NewNote::new("a", "b");
+    let calls: [Call<'_>; 20] = [
         &|db| db.info().map(drop),
         &|db| db.describe().map(drop),
+        &|db| db.schema().map(drop),
         &|db| db.query(&Query::new("things")).map(drop),
+        &|db| db.export(&Query::new("things")).map(drop),
+        &|db| db.load(&changes, &LoadOptions::new()).map(drop),
+        &|db| db.dry_run_load(&changes, &LoadOptions::new()).map(drop),
         &|db| db.write(&changes, &none).map(drop),
         &|db| db.dry_run(&changes, &none).map(drop),
+        &|db| db.remember(&note, &none).map(drop),
+        &|db| db.forget(1, 1, &none).map(drop),
+        &|db| db.recall(&Recall::new()).map(drop),
+        &|db| db.try_pattern(&Pattern::new("a")).map(drop),
         &|db| db.history(&HistoryRequest::default()).map(drop),
         &|db| db.upload_file(&place, &NewFile::new("a.txt", "a")).map(drop),
         &|db| {
@@ -1316,5 +1616,56 @@ fn only_a_code_of_the_contract_tells_that_nothing_was_saved() {
         assert_eq!(is_unknown, can_be_saved, "{status} {code}");
         let later = format!("{code}_later");
         assert_eq!(write(status, later), Kind::UnknownOutcome, "{status} {code}");
+    }
+}
+
+/// The operations of a write that have a function here. A program can send each other one with [`Change::operation`].
+const OPERATIONS: &[&str] = &[
+    "add_fields",
+    "delete",
+    "forget",
+    "insert",
+    "remember",
+    "rename_collection",
+    "rename_field",
+    "undo",
+    "update",
+];
+
+/// The addresses that have a function here.
+const ADDRESSES: &[&str] = &[
+    "/healthz",
+    "/readyz",
+    "/v1/backup",
+    "/v1/describe",
+    "/v1/export",
+    "/v1/file",
+    "/v1/history",
+    "/v1/info",
+    "/v1/load",
+    "/v1/pattern",
+    "/v1/query",
+    "/v1/recall",
+    "/v1/schema",
+    "/v1/write",
+];
+
+/// The list of the parts says what each client must have. A new line there stops this test, until the client has it.
+#[test]
+fn the_client_has_each_part_that_the_list_wants() {
+    let mut known: BTreeMap<String, String> = BTreeMap::new();
+    for line in read("parts.ndjson").lines() {
+        let part: Json = serde_json::from_str(line).unwrap();
+        if ["operation", "address"].contains(&part["kind"].as_str().unwrap()) {
+            let state = part["sdk"].as_str().unwrap().to_owned();
+            assert_eq!(known.insert(name(&part).to_owned(), state), None, "{line}");
+        }
+    }
+    let own: Vec<&str> = [OPERATIONS, ADDRESSES].concat();
+    for (part, state) in &known {
+        assert!(state != "yes" || own.contains(&part.as_str()), "the client has no {part}");
+    }
+    for part in own {
+        assert!(!known[part].starts_with("no: "), "no client has {part}: {}", known[part]);
     }
 }
