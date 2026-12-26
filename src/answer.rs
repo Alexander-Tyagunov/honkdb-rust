@@ -30,6 +30,9 @@ const WRITE_MEMBERS: &[&str] = &[
     "defaults",
     "defaults_complete",
     "inserted_ids",
+    "note",
+    "renamed",
+    "schema_kept",
     "second_links",
     "triggers",
     "types",
@@ -40,7 +43,13 @@ const DRY_RUN_MEMBERS: &[&str] = &[
     "committed",
     "dry_run",
     "more",
+    "older_versions",
+    "outside",
     "records",
+    "renamed",
+    "reuse_risk",
+    "roles_changed",
+    "schema_kept",
     "second_links",
     "triggers",
     "types",
@@ -128,11 +137,21 @@ pub struct WriteResult {
     pub added_fields: Option<Vec<AddedField>>,
     /// The new links that break queries, see [`SecondLink`]. `None` means "not told", as for `added_fields`.
     pub second_links: Option<Vec<SecondLink>>,
+    /// What [`Change::rename_field`](crate::Change::rename_field) and
+    /// [`Change::rename_collection`](crate::Change::rename_collection) did, in their order. `None` means "not told", as
+    /// for `added_fields`: the rename is saved too.
+    pub renamed: Option<Vec<Renamed>>,
+    /// Is true after an undo of a change that also changed the structure. The records have their earlier values, and the
+    /// structure stays, for example a new field. `None` means "not told", which is so when `replayed` is true.
+    pub schema_kept: Option<bool>,
+    /// A text for the person who erases data with `purge` or `remove_history`: what to do with older copies and backups,
+    /// which **still have the data**. Show it to this person. Do not compare it, because it can change.
+    pub note: Option<String>,
     /// The triggers that ran, as JSON.
     pub triggers: Option<Json>,
     /// Is true when this is the answer to an earlier try of the same write, which the server kept. The changes
-    /// are saved one time. Such an answer has no `defaults`, no `triggers`, no `added_fields` and no
-    /// `second_links`. See [`Options::write_keys`](crate::Options::write_keys).
+    /// are saved one time. Such an answer has no `defaults`, no `triggers`, no `added_fields`, no
+    /// `second_links`, no `renamed` and no `schema_kept`. See [`Options::write_keys`](crate::Options::write_keys).
     pub replayed: bool,
     /// The members of the answer that this version does not read, by name, with their exact JSON. A newer server
     /// can warn you there. They can have data.
@@ -238,13 +257,42 @@ impl fmt::Debug for SecondLink {
     }
 }
 
+/// A field or a collection with another name.
+#[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Renamed {
+    /// The name of the collection. It is the old one when the collection itself has another name now.
+    pub collection: String,
+    /// The old name of the field. It is `None` when the collection itself has another name now.
+    pub field: Option<String>,
+    /// The new name.
+    pub to: String,
+    /// The number of saved rules and unique groups with a new text.
+    pub rules_changed: i64,
+    /// The number of link fields whose target has the new name.
+    pub links_changed: i64,
+    /// The names of these rules and groups. Only a token with the role `admin` gets them: `None` means "not told".
+    pub rules: Option<Vec<String>>,
+    /// The names of the roles of the database whose rule keeps the old name, because it did not work before. Only a token
+    /// with the role `admin` gets them. The server leaves them out when there are none, so `None` does not tell which
+    /// one it is.
+    pub roles_not_changed: Option<Vec<String>>,
+}
+
+/// Hides the names.
+impl fmt::Debug for Renamed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Renamed({} rules, {} links)", self.rules_changed, self.links_changed)
+    }
+}
+
 /// What a server says about itself.
 #[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ServerInfo {
     /// The version of the server, for people. Do not decide by it what the server can do.
     pub version: String,
-    /// The operations that change the fields of a collection, such as `add_fields`. It is empty for a server
+    /// The operations that change the fields or the name of a collection, such as `add_fields` and `rename_field`. It is empty for a server
     /// without them. It can have names that this version does not know.
     pub schema_changes: Vec<String>,
     /// How long the server keeps the key of a write. It is `None` when it has no keys. See
@@ -294,6 +342,20 @@ pub struct DryRunResult {
     pub added_fields: Option<Vec<AddedField>>,
     /// The new links that would break queries, see [`SecondLink`]. `None` means "not told", as for `added_fields`.
     pub second_links: Option<Vec<SecondLink>>,
+    /// What the renames would do, as [`WriteResult::renamed`].
+    pub renamed: Option<Vec<Renamed>>,
+    /// A text for a person about a rename: what keeps the old name, because it is outside the database. Do not compare
+    /// it, and nor the next two.
+    pub outside: Option<String>,
+    /// A text for a person: after this write, older versions of LobsterDB cannot open the file.
+    pub older_versions: Option<String>,
+    /// A text for the owner about the risk of [`Change::reuse_names`](crate::Change::reuse_names).
+    pub reuse_risk: Option<String>,
+    /// The names of the roles of the database that can show something else after this write. Only a token with the role
+    /// `admin` gets them. `None` means "not told", and not that there are none.
+    pub roles_changed: Option<Vec<String>>,
+    /// Is true for an undo that would leave the structure as it is, as [`WriteResult::schema_kept`].
+    pub schema_kept: bool,
     /// The triggers that ran, as JSON.
     pub triggers: Option<Json>,
     /// The members of the answer that this version does not read, as [`WriteResult::other`].
@@ -413,6 +475,9 @@ pub struct HistoryEntry {
     pub records: i64,
     /// Is true when the change is one of the structure.
     pub is_schema: bool,
+    /// The renames of the change, as texts for a person. Only a token with the role `admin` gets them. `None` means "not
+    /// told".
+    pub renamed: Option<Vec<String>>,
     /// The record before the change. Only the changes of one record have it.
     pub before: State,
     /// The record after the change. Only the changes of one record have it.
@@ -568,6 +633,8 @@ pub(crate) fn read_write(
     };
     let (added_fields, second_links) =
         read_new_parts(&mut records, &answer, body.is_replayed, sent.adds_fields)?;
+    let renamed = records.renames(&answer, body.is_replayed, sent)?;
+    let schema_kept = answer.optional("schema_kept", Object::flag)?;
     // Only the stored answer to an earlier request can have "0", which means "no id".
     let new_id = |raw: Raw<'_>| {
         let is_none = body.is_replayed && raw.read_text()? == "0";
@@ -580,6 +647,9 @@ pub(crate) fn read_write(
         are_defaults_cut: !is_complete,
         added_fields,
         second_links,
+        renamed,
+        schema_kept: schema_kept.or((!body.is_replayed).then_some(false)),
+        note: answer.optional("note", Object::text)?,
         triggers: answer.get("triggers").map(Json::from_answer),
         replayed: body.is_replayed,
         other: read_other(body, WRITE_MEMBERS)?,
@@ -649,6 +719,9 @@ pub(crate) fn read_dry_run(
     let mut records = RecordReader::new(&answer)?;
     let (added_fields, second_links) =
         read_new_parts(&mut records, &answer, body.is_replayed, sent.adds_fields)?;
+    let renamed = records.renames(&answer, body.is_replayed, sent)?;
+    let roles_changed = records.told(answer.get("roles_changed"), RecordReader::name)?;
+    let text = |name| answer.optional(name, Object::text);
     Some(DryRunResult {
         records: json::limited_list(answer.get("records"), MAX_ENTRIES, "entries", |raw| {
             records.change(raw)
@@ -656,6 +729,12 @@ pub(crate) fn read_dry_run(
         more: answer.count("more")?,
         added_fields,
         second_links,
+        renamed,
+        outside: text("outside")?,
+        older_versions: text("older_versions")?,
+        reuse_risk: text("reuse_risk")?,
+        roles_changed,
+        schema_kept: answer.optional("schema_kept", Object::flag)?.unwrap_or(false),
         triggers: answer.get("triggers").map(Json::from_answer),
         other: read_other(body, DRY_RUN_MEMBERS)?,
         request_id,
@@ -831,6 +910,40 @@ impl RecordReader {
         json::list(Some(raw), usize::MAX, one).map(Some)
     }
 
+    /// Reads what the renames did. Without a list, only an answer to other changes tells that there are none.
+    fn renames(
+        &mut self,
+        answer: &Object<'_>,
+        is_replayed: bool,
+        sent: Sent,
+    ) -> Option<Option<Vec<Renamed>>> {
+        let renamed = self.told(answer.get("renamed"), Self::renamed)?;
+        let is_none = !is_replayed && !sent.renames;
+        Some(renamed.or_else(|| is_none.then(Vec::new)))
+    }
+
+    fn renamed(&mut self, raw: Raw<'_>) -> Option<Renamed> {
+        let read = json::read_object(raw, &[])?;
+        // Null means that the collection itself has another name. A missing member does not tell what has it.
+        if !read.has("field") {
+            return None;
+        }
+        Some(Renamed {
+            collection: name_in(&read, "collection")?,
+            field: read.optional("field", name_in)?,
+            to: name_in(&read, "to")?,
+            rules_changed: read.count("rules_changed")?,
+            links_changed: read.count("links_changed")?,
+            rules: self.told(read.get("rules"), Self::name)?,
+            roles_not_changed: self.told(read.get("roles_not_changed"), Self::name)?,
+        })
+    }
+
+    /// Reads one text of a list.
+    fn name(&mut self, raw: Raw<'_>) -> Option<String> {
+        raw.read_text().map(Cow::into_owned)
+    }
+
     fn added_field(&mut self, raw: Raw<'_>) -> Option<AddedField> {
         let read = json::read_object(raw, &[])?;
         let mut roles = |name| match read.get(name) {
@@ -852,10 +965,7 @@ impl RecordReader {
             "false" => return Some(Roles::No),
             _ => {}
         }
-        let name = |raw: Raw<'_>| {
-            if self.take(raw) { raw.read_text().map(Cow::into_owned) } else { None }
-        };
-        json::list(Some(raw), usize::MAX, name).map(Roles::Names)
+        self.told(Some(raw), Self::name)?.map(Roles::Names)
     }
 
     fn second_link(&mut self, raw: Raw<'_>) -> Option<SecondLink> {
@@ -928,6 +1038,7 @@ impl RecordReader {
                 Some(raw) => raw.text.parse().ok()?,
                 None => false,
             },
+            renamed: self.told(read.get("renamed"), Self::name)?,
             before: self.state(collection, read.get("before"))?,
             after: self.state(collection, read.get("after"))?,
         })

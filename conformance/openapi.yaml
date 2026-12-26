@@ -455,8 +455,9 @@ components:
           schema: { $ref: "#/components/schemas/Error" }
     Error:
       description: >
-        An error with a code. 401 has WWW-Authenticate, and 429 and 503 have Retry-After. Only after
-        500 or without an answer, a write can be saved.
+        An error with a code. 401 has WWW-Authenticate, and 429 and 503 have Retry-After. A write may have
+        been saved after the code internal, after a code that the client does not know, and without a
+        readable code or an answer. After 409 saved_answer_unavailable, it is saved.
       headers:
         Lobster-Request-Id: { $ref: "#/components/headers/RequestId" }
         Lobster-Api-Version: { $ref: "#/components/headers/ApiVersion" }
@@ -475,18 +476,20 @@ components:
           properties:
             code:
               type: string
-              description: A client accepts codes that are not in this list. No server sends cursor_expired yet.
+              description: >-
+                A client accepts codes that are not in this list. For a read, it then uses the status. For a write, it reports that
+                the write may have been saved. No server sends cursor_expired yet.
               x-known-codes:
-                "400": [invalid_request, invalid_query, invalid_input, invalid_value, unknown_name]
+                "400": [invalid_request, invalid_query, invalid_input, invalid_value, unknown_name, same_name]
                 "401": [unauthorized]
-                "403": [forbidden, not_allowed]
+                "403": [forbidden, not_allowed, owner_only]
                 "404": [not_found, record_not_found]
                 "405": [method_not_allowed]
                 "408": [request_timeout]
-                "409": [id_exists, not_unique, broken_link, backup_running, no_backup_dir, cursor_expired, key_reused, record_changed, roles_can_use]
+                "409": [id_exists, not_unique, broken_link, backup_running, no_backup_dir, cursor_expired, key_reused, record_changed, roles_can_use, name_retired, saved_answer_unavailable]
                 "413": [request_too_large]
                 "421": [wrong_host]
-                "422": [required, check_failed, query_too_large, query_timeout, result_too_large, write_too_large]
+                "422": [required, check_failed, query_too_large, query_timeout, result_too_large, write_too_large, too_many_renames]
                 "429": [rate_limited]
                 "500": [internal]
                 "503": [busy]
@@ -655,6 +658,8 @@ components:
             anyOf:
               - $ref: "#/components/schemas/RecordChange"
               - $ref: "#/components/schemas/AddFields"
+              - $ref: "#/components/schemas/RenameField"
+              - $ref: "#/components/schemas/RenameCollection"
               - $ref: "#/components/schemas/OtherChange"
         dry_run: { type: boolean, default: false }
         reason: { type: string }
@@ -719,10 +724,68 @@ components:
           additionalProperties: true
         roles_can_use:
           description: >-
-            A person agreed that each role that can use the collection can use its new fields. Without it, the answer is
-            409 roles_can_use when there is such a role. A dry run works without it.
+            The owner of the database decided that each role that can use the collection can use its new fields. Without it, the
+            answer is 409 roles_can_use when there is such a role. An admin also gets this answer when a role that did not work
+            works again with the new fields. A dry run works without it. An SDK MUST NOT add it on its own.
           type: boolean
           default: false
+        reuse_names: { $ref: "#/components/schemas/ReuseNames" }
+    ReuseNames:
+      description: >-
+        Names from before a rename or a removal that this operation can use again. Only an admin can send it, and others get 403
+        owner_only. A program that still uses the old name would get other data, so an SDK MUST NOT add it on its own.
+        create_collection and set_computed also take it.
+      x-state: draft
+      type: array
+      items: { type: string }
+    RenameField:
+      description: >-
+        Another name for a stored or a computed field. A server that has it says so with schema_changes in /v1/info. Not in
+        /v1/load. After the first rename in a file, older versions of LobsterDB cannot open it. A token with a role of the
+        database gets 403 not_allowed. A request can have at most 100 renames.
+      x-state: draft
+      type: object
+      additionalProperties: false
+      required: [op, collection, field, to]
+      properties:
+        op: { const: rename_field }
+        collection: { type: string }
+        field: { type: string }
+        to: { type: string }
+        reuse_names: { $ref: "#/components/schemas/ReuseNames" }
+    RenameCollection:
+      description: Another name for a collection. The rest is as in RenameField.
+      x-state: draft
+      type: object
+      additionalProperties: false
+      required: [op, collection, to]
+      properties:
+        op: { const: rename_collection }
+        collection: { type: string }
+        to: { type: string }
+        reuse_names: { $ref: "#/components/schemas/ReuseNames" }
+    Renamed:
+      x-state: draft
+      type: object
+      required: [collection, field, to, rules_changed, links_changed]
+      properties:
+        collection: { type: string, description: The old name when the collection itself has a new one }
+        field:
+          description: The old name of the field, and null for a collection
+          type: [string, "null"]
+        to: { type: string }
+        rules_changed: { $ref: "#/components/schemas/Count", description: The rules and unique groups with a new text }
+        links_changed: { $ref: "#/components/schemas/Count", description: The link fields with the new name of their target }
+        rules:
+          description: Only for an admin. The names of these rules and groups.
+          type: array
+          items: { type: string }
+        roles_not_changed:
+          description: >-
+            Only for an admin. The names of the roles that keep their text, because their rule does not work. Missing when
+            there are none.
+          type: array
+          items: { type: string }
     AddedField:
       x-state: draft
       type: object
@@ -787,6 +850,24 @@ components:
           type: array
           items: { $ref: "#/components/schemas/AddedField" }
         second_links: { type: array, x-state: draft, items: { $ref: "#/components/schemas/SecondLink" } }
+        renamed:
+          description: Only with rename_field or rename_collection, and never in a repeated answer
+          x-state: draft
+          type: array
+          items: { $ref: "#/components/schemas/Renamed" }
+        schema_kept:
+          description: >-
+            Only for an undo of a change that also changed the schema, and never in a repeated answer. The records have their earlier
+            values, and the schema stays, for example a new field.
+          x-state: draft
+          const: true
+        note:
+          description: >-
+            Only after purge or remove_history, also in a repeated answer. A text for a person with the next steps: run
+            lobster upgrade, make a new backup and check it, then delete all older copies. But keep a damaged file while newer data can
+            be only in it.
+          x-state: draft
+          type: string
         triggers: { type: array, items: { type: object } }
     DryRun:
       type: object
@@ -799,6 +880,30 @@ components:
         more: { $ref: "#/components/schemas/Count" }
         added_fields: { type: array, x-state: draft, items: { $ref: "#/components/schemas/AddedField" } }
         second_links: { type: array, x-state: draft, items: { $ref: "#/components/schemas/SecondLink" } }
+        renamed: { type: array, x-state: draft, items: { $ref: "#/components/schemas/Renamed" } }
+        outside:
+          description: Only with a rename. A text for a person that says what keeps the old name.
+          x-state: draft
+          type: string
+        older_versions:
+          description: >-
+            Only for the first rename in the file, or the first removal of a computed field. Older versions of LobsterDB
+            cannot open the file afterwards.
+          x-state: draft
+          type: string
+        roles_changed:
+          description: >-
+            Only for an admin. The names of the roles that can show something else after this change, because it changes a
+            computed field, a list of choices, a currency or the time zone that they use, or because a role that did not
+            work works again. Missing when there are none.
+          x-state: draft
+          type: array
+          items: { type: string }
+        reuse_risk:
+          description: Only for an admin who sends reuse_names. A text with the risk.
+          x-state: draft
+          type: string
+        schema_kept: { const: true, x-state: draft, description: "Only for an undo, as in Written" }
         triggers: { type: array, items: { type: object } }
     Difference:
       type: object
@@ -857,6 +962,7 @@ components:
             unique_together:
               type: array
               items: { type: array, items: { type: string } }
+            reuse_names: { $ref: "#/components/schemas/ReuseNames" }
     NewField:
       x-state: draft
       type: object
@@ -898,6 +1004,11 @@ components:
         inserted: { $ref: "#/components/schemas/Count" }
         updated: { $ref: "#/components/schemas/Count" }
         deleted: { $ref: "#/components/schemas/Count" }
+        roles_changed:
+          description: Only in a dry run with create, for an admin. As in DryRun.
+          x-state: draft
+          type: array
+          items: { type: string }
         refs:
           description: The id of each label. Never in a dry run.
           x-state: draft
@@ -943,6 +1054,11 @@ components:
         undoes: { $ref: "#/components/schemas/Count" }
         records: { $ref: "#/components/schemas/Count" }
         schema: { const: true }
+        renamed:
+          description: Only for an admin, and a change with a rename. Texts such as "renamed customers.phone to customers.mobile".
+          x-state: draft
+          type: array
+          items: { type: string }
         before: { $ref: "#/components/schemas/RecordState" }
         after: { $ref: "#/components/schemas/RecordState" }
     FileWritten:
@@ -999,7 +1115,7 @@ components:
           type: boolean
         schema_changes:
           description: >-
-            The operations of /v1/write that change the fields of a collection. A client MUST accept a name that it does
+            The operations of /v1/write that change the fields or the name of a collection. A client MUST accept a name that it does
             not know. Missing in a server without them.
           x-state: draft
           type: array

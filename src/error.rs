@@ -21,6 +21,8 @@ const NOT_CLEAR: &str = "the server refused the call or could not show its resul
     send it again";
 const ROLES_CAN_USE: &str = "roles of the database would see or write the new field, and nothing was saved. A dry \
     run shows which roles. A person decides if they can use the field";
+const ANSWER_UNAVAILABLE: &str =
+    "the write is saved, but its answer cannot be shown. Do not send it again";
 /// Takes its place after a write was sent.
 const LOOK_FIRST: &str = ". The write can be saved. Look at the data before you send it again.";
 
@@ -47,6 +49,10 @@ pub enum Kind {
     /// [`Change::add_fields`](crate::Change::add_fields) adds. Nothing was saved. A dry run tells which roles. A
     /// person decides if they can use the field, and not the program.
     RolesCanUse,
+    /// The write **is saved**, but the server cannot show its answer. Do not send it again. An earlier try of the same
+    /// write saved it, and since then the token lost a right that the answer needs. This comes only with
+    /// [`Options::write_keys`](crate::Options::write_keys).
+    SavedAnswerUnavailable,
     /// The server has no place for the call now.
     Busy,
     /// The server failed.
@@ -70,6 +76,7 @@ impl Kind {
             Kind::Request => "request",
             Kind::RecordChanged => "record changed",
             Kind::RolesCanUse => "roles can use",
+            Kind::SavedAnswerUnavailable => "saved, answer unavailable",
             Kind::Busy => "busy",
             Kind::Server => "server",
             Kind::Protocol => "protocol",
@@ -215,6 +222,14 @@ impl Error {
     pub(crate) fn roles_can_use(mut self) -> Self {
         self.0.kind = Kind::RolesCanUse;
         self.0.reason = Cow::Borrowed(ROLES_CAN_USE);
+        (self.0.server.message, self.0.server.hint) = (None, None);
+        self
+    }
+
+    /// Makes the error for a write that an earlier try saved. It keeps no text of the server, as the others above.
+    pub(crate) fn saved_answer_unavailable(mut self) -> Self {
+        self.0.kind = Kind::SavedAnswerUnavailable;
+        self.0.reason = Cow::Borrowed(ANSWER_UNAVAILABLE);
         (self.0.server.message, self.0.server.hint) = (None, None);
         self
     }

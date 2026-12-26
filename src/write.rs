@@ -36,8 +36,8 @@ impl Client {
             Err((error, false)) => return Err(error),
             Err((error, true)) => error,
         };
-        // Only a good answer tells more than the first error. Each other one is about its own try, and says
-        // nothing about the first one, which can be saved.
+        // Only a good answer, or the one that the write is saved, tells more than the first error. Each other one is
+        // about its own try, and says nothing about the first one, which can be saved.
         for attempt in 1..MAX_ATTEMPTS {
             if !self.transport.wait(attempt, Duration::ZERO, limit) {
                 break;
@@ -48,6 +48,9 @@ impl Client {
             key.shorten(life);
             match self.try_save(&call.with_key(&key), sent, limit, true) {
                 Ok(saved) => return Ok(saved),
+                Err((error, _)) if error.kind() == Kind::SavedAnswerUnavailable => {
+                    return Err(error);
+                }
                 Err((_, true)) => {}
                 Err((_, false)) => break,
             }

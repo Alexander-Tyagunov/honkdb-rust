@@ -12,7 +12,7 @@ use crate::scan::{self, Clock, Names, Walker};
 const MAX_ANSWER_DEPTH: usize = 131;
 
 /// The names that the client reads in an answer.
-const API_NAMES: [&str; 53] = [
+const API_NAMES: [&str; 65] = [
     "added_fields",
     "after",
     "at",
@@ -37,18 +37,29 @@ const API_NAMES: [&str; 53] = [
     "id",
     "idempotency",
     "inserted_ids",
+    "links_changed",
     "message",
     "more",
     "name",
+    "note",
+    "older_versions",
+    "outside",
     "plan",
     "position",
     "reason",
     "record",
     "records",
+    "renamed",
+    "reuse_risk",
+    "roles_changed",
+    "roles_not_changed",
     "rows",
+    "rules",
+    "rules_changed",
     "scanned",
     "schema",
     "schema_changes",
+    "schema_kept",
     "second_links",
     "seconds",
     "sha256",
@@ -57,6 +68,7 @@ const API_NAMES: [&str; 53] = [
     "states",
     "stats",
     "target",
+    "to",
     "triggers",
     "truncated",
     "type",
@@ -166,6 +178,11 @@ impl<'a> Object<'a> {
             .find(|(known, _)| *known == name)
             .map(|(_, raw)| *raw)
             .filter(|raw| raw.text != "null")
+    }
+
+    /// Tells if the member is there, also when it is null.
+    pub fn has(&self, name: &str) -> bool {
+        self.0.iter().any(|(known, _)| *known == name)
     }
 
     /// Reads a member that the server can leave out, with one of the functions below. A missing member gives

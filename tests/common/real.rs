@@ -2,7 +2,7 @@
 
 use std::fs::{self, File};
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -41,17 +41,39 @@ impl RealServer {
         fs::create_dir(&folder).unwrap();
         let database = folder.join("test.lobster");
         run(&bin, &[command], &database, &[]);
-        // Another program can take the port before the server does. Then the test fails.
-        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let log = File::create(folder.join("log")).unwrap();
-        let mut serve = Command::new(&bin);
-        serve.arg("serve").arg(&database).args(["--listen", &format!("127.0.0.1:{port}")]);
-        add(&mut serve, &folder);
-        serve.env_clear().stdin(Stdio::null()).stdout(log.try_clone().unwrap()).stderr(log);
-        let process = serve.spawn().unwrap();
-        let server = RealServer { folder, bin, serve, process, port };
+        let mut more = Command::new(&bin);
+        add(&mut more, &folder);
+        let command = |port: u16| {
+            let mut serve = Command::new(&bin);
+            serve.arg("serve").arg(&database).args(["--listen", &format!("127.0.0.1:{port}")]);
+            serve.args(more.get_args()).env_clear().stdin(Stdio::null());
+            serve.stdout(log.try_clone().unwrap()).stderr(log.try_clone().unwrap());
+            serve
+        };
+        // The server chooses a free port itself, so no other program can take it before.
+        let process = command(0).spawn().unwrap();
+        let mut server =
+            RealServer { folder, serve: command(0), bin: bin.clone(), process, port: 0 };
+        server.port = server.port_of_log();
+        server.serve = command(server.port);
         server.wait();
         server
+    }
+
+    /// Waits until the server tells its address in its log.
+    fn port_of_log(&self) -> u16 {
+        for _ in 0..200 {
+            let log = self.log();
+            let start = log.lines().find(|line| line.starts_with(r#"{"event":"start","#));
+            let port =
+                start.and_then(|line| line.split_once("http://127.0.0.1:")?.1.split_once('"'));
+            if let Some((port, _)) = port {
+                return port.parse().unwrap();
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        panic!("the server did not start: {}", self.log());
     }
 
     /// Waits until the server takes connections.

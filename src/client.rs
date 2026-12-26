@@ -366,7 +366,7 @@ mod tests {
         (Client::new(&url, "test-only-token").unwrap(), server)
     }
 
-    const ONE: Sent = Sent { changes: 1, adds_fields: false };
+    const ONE: Sent = Sent { changes: 1, adds_fields: false, renames: false };
 
     #[test]
     fn the_time_of_a_call_also_ends_in_the_reader() {

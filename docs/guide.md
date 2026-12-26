@@ -136,6 +136,7 @@ thing outside the database. Do that after `edit` has returned.
 | `Kind::RecordChanged` | Somebody else changed the record in each of the 5 runs. Nothing was saved |
 | the code `record_not_found` | There is no such record, or the token cannot see it |
 | `Kind::UnknownOutcome` | The answer to the write was lost. See [Unknown outcome](#unknown-outcome) |
+| `Kind::SavedAnswerUnavailable` | The change is saved. See [Saved, answer unavailable](#saved-answer-unavailable) |
 | `Kind::Timeout` | When its text ends with "nothing was saved", the time was over before a write |
 
 ### Your own expected values
@@ -227,7 +228,7 @@ db.write(&[add], &WriteOptions::new())?;
 - A field has the same form as in `create_collection`.
 - **Without `fill`, the records that exist get null**, also when the field has a `default`. The client refuses an empty
   `fill`. A null for a field in `fill` goes to the server, and the server refuses it.
-- No operation removes or renames a field, so do a dry run first.
+- No operation removes a stored field, so do a dry run first.
 - **A role of the database that can use the collection can use the new field at once.** When there is such a role, the
   server saves nothing, and the error is `Kind::RolesCanUse` with the code `roles_can_use`.
 
@@ -254,6 +255,54 @@ added.** Both are `None` in these cases:
 - The write or the dry run has `add_fields`, but the answer has no `added_fields`. This is not an error, because the
   write can be saved. Look at the collection with `db.describe()`.
 
+### Rename a field or a collection
+
+`Change::rename_field` and `Change::rename_collection` give another name. **The engine marks both operations as a
+draft.** A server that has them lists `rename_field` and `rename_collection` in `schema_changes` of `db.info()`.
+
+```text
+let rename = [Change::rename_field("customers", "phone", "mobile")];
+let plan = db.dry_run(&rename, &WriteOptions::new())?;
+for text in plan.outside.iter().chain(&plan.older_versions) {
+    println!("{text}");
+}
+db.write(&rename, &WriteOptions::new())?;
+```
+
+No record changes, and the server writes the new name into the links, unique groups and saved rules of the database.
+
+- **Everything outside the database keeps the old name**, for example your programs, their queries, imports and charts.
+  They fail with the code `unknown_name` afterwards. The text `outside` of a dry run says this.
+- **After the first rename, older versions of LobsterDB cannot open the file.** The text `older_versions` of a dry run
+  says this. It is `None` when the file is like this already.
+- No undo takes a rename back. Send a second rename with the old name.
+- A name that another field or collection had before gives the code `name_retired`. Take another name.
+- The server refuses a rename for a token with a role of the database. When a rename changes a role, a trigger or a
+  scheduled action, only a token with the role `admin` can do it. Others get the code `owner_only`.
+
+`renamed` has one entry for each rename. `rules_changed` and `links_changed` are the numbers of rules and links with a
+new text. Only `admin` gets the names in `rules` and `roles_not_changed`. **`None` means "not told"** for all of them.
+`renamed` itself is `None` when `saved.replayed` is true, or when the answer to a rename does not have it. The rename is
+saved then too.
+
+`Change::reuse_names` permits an old name again, and only `admin` can send it. **A program that still uses the old name
+then reads and writes other data, without an error.** So the owner of the database decides this, and not a program. The
+client never sets it itself.
+
+`roles_changed` of a dry run has the names of the roles that can show something else after the change. Only `admin` gets
+it.
+
+### Undo and erased data
+
+After an undo of a change that also changed the structure, `schema_kept` is true: the records have their earlier values,
+and the structure stays.
+
+After `purge` or `remove_history`, `saved.note` is a text for the person who erases the data. **Older copies and backups
+still have the data**, and the text says what to do with them. Show it to this person. A dry run does not have it.
+
+`note`, `outside`, `older_versions` and `reuse_risk` can change, so do not compare them. They are not in `{:?}` and not
+in an error.
+
 ### Unknown outcome
 
 After `Kind::UnknownOutcome`, the changes can be saved or not. This happens when a byte of the request perhaps
@@ -276,8 +325,9 @@ the error ends with "nothing was sent" or "nothing was saved". Then nothing is s
 With `Options::new().write_keys(true)`, the client can send a write again when its answer was lost. This is for `write`
 and `edit`, and not for `upload_file` and `backup`. Each write, and each run of `edit`, gets its own random key. The
 server keeps the key together with the changes, so it saves them only once. When an earlier try was saved, the server
-repeats its answer. Then `saved.replayed` is true, and the answer has no `defaults`, no `triggers`, no `added_fields`
-and no `second_links`.
+repeats its answer. Then `saved.replayed` is true, and the answer has no `defaults`, no `triggers`, no `added_fields`,
+no `second_links`, no `renamed` and no `schema_kept`. This also works when somebody renamed the field or the collection
+in between.
 
 Turn keys on only if the server's clock is kept right automatically. If the server's clock jumps forward, a repeated
 write can be saved twice.
@@ -299,6 +349,16 @@ write can be saved twice.
 - A token can have 200,000 keys that the server still keeps. With the usual time of the server, this is about 47 writes
   in a second. Above that, the server is busy and saves nothing. So put several changes into one `write`.
 - LobsterDB 0.1.0 cannot open the database after the first write with a key.
+
+### Saved, answer unavailable
+
+`Kind::SavedAnswerUnavailable`, with the code `saved_answer_unavailable`, means that **the write is saved**, by an
+earlier try with the same key. The server does not show the answer, because the token lost a right in between. Do not
+send the write again. The client stops too, and the function of `edit` does not run again. This comes only with
+`write_keys`.
+
+When the complete role of the token is gone, the client cannot ask the server about keys either. Then the error is
+`Kind::UnknownOutcome`, and the write can be saved.
 
 ## Files
 
@@ -388,6 +448,7 @@ The changes of one `write` can read and write at most 128 MiB of records, and th
 | `Request` | The client or the server refused the input. Nothing was saved |
 | `RecordChanged` | The record or the file is not the expected one any more. Nothing was saved |
 | `RolesCanUse` | Roles of the database would see or write a new field, and a person must decide. Nothing was saved |
+| `SavedAnswerUnavailable` | **The write is saved**, but its answer cannot be shown. Do not send it again |
 | `Busy` | The server has no place for the call now |
 | `Server` | The server failed |
 | `Protocol` | The answer is not a valid one of a LobsterDB server |
@@ -410,7 +471,7 @@ A read gives `Protocol` with these codes, and a write that was sent gives `Unkno
 
 `edit` also gives the code `record_not_found` itself, when its read finds no record. Then `error.status()` is `None`.
 
-An error with the kind `RecordChanged` or `RolesCanUse` has no text of the server.
+An error with the kind `RecordChanged`, `RolesCanUse` or `SavedAnswerUnavailable` has no text of the server.
 
 The text of an error never has a value, the token, the address or a text of the server. `server_message()` and
 `server_hint()` have the text of the server, if it sent one. It can have data, so do not log it.

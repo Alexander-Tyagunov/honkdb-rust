@@ -246,15 +246,15 @@ fn wrong_new_fields_are_a_wrong_answer() {
 
 #[test]
 fn members_of_a_newer_server_are_kept() {
-    let more = r#""warning":{"text":"private", "n":1.10},"note":null"#;
+    let more = r#""warning":{"text":"private", "n":1.10},"later":null"#;
     let saved = write(with(SAVED, more)).unwrap();
     let plan = dry_run(with(DRY, more)).unwrap();
     for other in [&saved.other, &plan.other] {
         let shown: Vec<_> = other.iter().map(|(name, json)| (&**name, json.as_str())).collect();
-        assert_eq!(shown, [("note", "null"), ("warning", r#"{"text":"private", "n":1.10}"#)]);
+        assert_eq!(shown, [("later", "null"), ("warning", r#"{"text":"private", "n":1.10}"#)]);
     }
-    assert_eq!(format!("{saved:?}"), r#"WriteResult(0 new records, other: ["note", "warning"])"#);
-    let shown = r#"DryRunResult(0 records, 0 more, other: ["note", "warning"])"#;
+    assert_eq!(format!("{saved:?}"), r#"WriteResult(0 new records, other: ["later", "warning"])"#);
+    let shown = r#"DryRunResult(0 records, 0 more, other: ["later", "warning"])"#;
     assert_eq!(format!("{plan:?}"), shown);
     // Without them, nothing is different.
     assert_eq!(format!("{:?}", write(SAVED).unwrap()), "WriteResult(0 new records)");

@@ -24,4 +24,10 @@
   the hash of a file.
 - `info` tells the version of the server and which changes of a collection it knows.
 - `WriteResult` and `DryRunResult` have `other`, with the members of an answer that this version does not read.
+- `Change::rename_field` and `Change::rename_collection` give another name, and `Change::reuse_names` permits an old one
+  again. The results of `write` and `dry_run` have `renamed`, and a dry run has the texts `outside`, `older_versions`
+  and `reuse_risk`.
+- The kind of error `SavedAnswerUnavailable` tells that a write with a key is saved, but its answer cannot be shown.
+- `WriteResult` has `note`, a text for a person who erases data, and `schema_kept` for an undo. `DryRunResult` has
+  `roles_changed` and `schema_kept`, and an entry of the history has `renamed`.
 - After an error with a code that this version does not know, the outcome of a write is unknown.
