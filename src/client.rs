@@ -14,6 +14,7 @@ use crate::files::{self, ExpectedFile, File, FileHash, FilePlace, NewFile};
 use crate::json::Body;
 use crate::memory::{self, NewNote, Recall, RecallResult};
 use crate::options::{self, Options};
+use crate::pattern::{self, Pattern, PatternResult};
 use crate::request::{self, Change, Query, Sent, WriteOptions};
 use crate::transport::{Answer, Call, JSON, Transport};
 use crate::write::Support;
@@ -90,6 +91,24 @@ impl Client {
         let call =
             Call { is_read: true, can_repeat: true, ..self.post("query", "/v1/query", &body) };
         self.read(&call, self.transport.send(&call)?, answer::read_query)
+    }
+
+    /// Explains a pattern, and tries it on texts and on the values of a field. It changes nothing.
+    ///
+    /// **Only the server decides what a pattern means.** The regular expressions of another library can give another
+    /// result, so do not check a value with them.
+    ///
+    /// The engine calls this part a draft.
+    pub fn try_pattern(&self, pattern: &Pattern) -> Result<PatternResult, Error> {
+        let body = pattern.body()?;
+        let call = Call {
+            is_read: true,
+            can_repeat: true,
+            ..self.post("try_pattern", "/v1/pattern", &body)
+        };
+        self.read(&call, self.transport.send(&call)?, |body, id| {
+            pattern::read_pattern(body, id, pattern)
+        })
     }
 
     /// Saves all changes, or none of them. It returns when they are on the disk.

@@ -21,8 +21,8 @@ use common::real::RealServer;
 use common::{Reply, Request, SAVED, Server, TOKEN};
 use lobsterdb::{
     AddedField, Change, Client, Decimal, Error, ExpectedFile, FileHash, FilePlace, HistoryRequest,
-    Kind, NewFile, NewNote, Note, Param, Query, QueryResult, Recall, Record, Renamed, Roles,
-    SavedNote, SecondLink, State, Until, Value, Vector, WriteOptions,
+    Kind, NewFile, NewNote, Note, Param, Pattern, PatternResult, Query, QueryResult, Recall,
+    Record, Renamed, Roles, SavedNote, SecondLink, State, Until, Value, Vector, WriteOptions,
 };
 use serde_json::value::RawValue;
 use serde_json::{Value as Json, json};
@@ -39,6 +39,7 @@ const OWN_CHECK: &str =
     "the client makes its own check value. tests/safety.rs and tests/server.rs test it";
 const OWN_TOKEN: &str = "the client sends its token only in the usual header";
 const NOT_SHOWN: &str = "the client does not give this part of the answer to a caller";
+const ALWAYS_TOKEN: &str = "the client always sends a token to this route";
 const OWN_JSON: &str = "the client writes the JSON itself, so it cannot send this body";
 const OWN_LIMIT: &str = "the client refuses this input before it sends it";
 const OWN_TYPE: &str = "the client always sends the type of a decimal or a float in its right form";
@@ -251,26 +252,8 @@ const SKIPPED: &[(&str, &str, &[&str])] = &[
             "memory: the schema says if the token write can save notes",
         ],
     ),
-    (
-        "pattern",
-        NO_CALL,
-        &[
-            "an explanation",
-            "texts",
-            "the place in a text is in bytes",
-            "a field",
-            "a field with hidden records",
-            "a missing collection",
-            "a hidden collection",
-            "a field without text",
-            "a wrong pattern",
-            "a pattern that is too large",
-            "an unknown member",
-            "no token",
-            "the place of a line break",
-            "each character, also with accents",
-        ],
-    ),
+    ("pattern", OWN_JSON, &["an unknown member"]),
+    ("pattern", ALWAYS_TOKEN, &["no token"]),
     ("rename", NO_CALL, &["rename: not in a load"]),
     // tests/write_keys.rs and tests/rename_server.rs test these with a key of the client.
     (
@@ -391,7 +374,7 @@ const SKIPPED: &[(&str, &str, &[&str])] = &[
             "the schema with another method",
         ],
     ),
-    ("tokens", "the client always sends a token to this route", &["no token"]),
+    ("tokens", ALWAYS_TOKEN, &["no token"]),
     (
         "tokens",
         OWN_TOKEN,
@@ -734,6 +717,19 @@ fn send(db: &Client, case: &Json) -> Result<Json, Error> {
                 "from_others": result.from_others,
             }))
         }
+        ("POST", "/v1/pattern") => {
+            only(&["column", "pattern", "values"]);
+            let mut pattern = Pattern::new(body["pattern"].as_str().unwrap());
+            if body.get("values").is_some() {
+                let texts = list(&body["values"]).iter().map(|text| text.as_str().unwrap());
+                pattern = pattern.values(texts);
+            }
+            if let Some(column) = body.get("column") {
+                let name = |member: &str| column[member].as_str().unwrap().to_owned();
+                pattern = pattern.field(name("collection"), name("field"));
+            }
+            db.try_pattern(&pattern).map(|result| shown_pattern(&result))
+        }
         ("POST", "/v1/history") => {
             only(&["collection", "id", "limit"]);
             let part = HistoryRequest {
@@ -957,6 +953,40 @@ fn shown_value(value: &Value) -> Json {
         }),
         _ => panic!("a case has a type that this file does not show yet: {value:?}"),
     }
+}
+
+fn shown_pattern(result: &PatternResult) -> Json {
+    let fit = |fits: bool, stops_at: Option<usize>| {
+        let mut shown = json!({ "fits": fits });
+        if let Some(at) = stops_at {
+            shown["stops_at"] = at.into();
+        }
+        shown
+    };
+    let parts = result.parts.iter().map(
+        |part| json!({ "start": part.start, "end": part.end, "level": part.level, "text": part.text }),
+    );
+    let mut shown = json!({
+        "parts": parts.collect::<Json>(),
+        "values": result.values.iter().map(|one| fit(one.fits, one.stops_at)).collect::<Json>(),
+    });
+    if let Some(column) = &result.column {
+        let examples = column.examples.iter().map(|one| {
+            let mut shown = fit(one.fits, one.stops_at);
+            shown["id"] = one.id.to_string().into();
+            shown["value"] = one.value.as_str().into();
+            shown["cut"] = one.cut.into();
+            shown
+        });
+        shown["column"] = json!({
+            "fits": column.fits,
+            "breaks": column.breaks,
+            "empty": column.empty,
+            "examples": examples.collect::<Json>(),
+            "condition": column.condition,
+        });
+    }
+    shown
 }
 
 fn shown_record(record: &Record) -> Json {
@@ -1404,19 +1434,14 @@ fn operations() -> BTreeMap<(String, String), bool> {
 #[test]
 fn the_client_repeats_exactly_the_reads_of_the_contract() {
     // Operations without a call in this client. A new one in the contract must come here or into the client.
-    let no_call = [
-        ("GET", "/metrics"),
-        ("GET", "/v1/schema"),
-        ("POST", "/v1/export"),
-        ("POST", "/v1/load"),
-        ("POST", "/v1/pattern"),
-    ];
+    let no_call =
+        [("GET", "/metrics"), ("GET", "/v1/schema"), ("POST", "/v1/export"), ("POST", "/v1/load")];
     let place = FilePlace::new("things", 1, "scan");
     let changes = [Change::delete("things", 1)];
     let none = WriteOptions::new();
     type Call<'a> = &'a dyn Fn(&Client) -> Result<(), Error>;
     let note = NewNote::new("a", "b");
-    let calls: [Call<'_>; 15] = [
+    let calls: [Call<'_>; 16] = [
         &|db| db.info().map(drop),
         &|db| db.describe().map(drop),
         &|db| db.query(&Query::new("things")).map(drop),
@@ -1425,6 +1450,7 @@ fn the_client_repeats_exactly_the_reads_of_the_contract() {
         &|db| db.remember(&note, &none).map(drop),
         &|db| db.forget(1, 1, &none).map(drop),
         &|db| db.recall(&Recall::new()).map(drop),
+        &|db| db.try_pattern(&Pattern::new("a")).map(drop),
         &|db| db.history(&HistoryRequest::default()).map(drop),
         &|db| db.upload_file(&place, &NewFile::new("a.txt", "a")).map(drop),
         &|db| {
@@ -1518,6 +1544,7 @@ const ADDRESSES: &[&str] = &[
     "/v1/file",
     "/v1/history",
     "/v1/info",
+    "/v1/pattern",
     "/v1/query",
     "/v1/recall",
     "/v1/write",

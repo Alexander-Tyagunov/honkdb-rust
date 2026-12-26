@@ -51,6 +51,32 @@ The client sends 0 and an empty text as they are, with two exceptions:
   `FilePlace`. In a `Change`, it also refuses a text such as `"0"`, `"01"` or `"+1"` there, and as the `id` in a record.
 - It refuses an empty media type in `upload_file`.
 
+### Try a pattern
+
+A query and a check can compare a text with a pattern, such as `code matches "[A-Z]{2}-\d+"`. `try_pattern` explains a
+pattern and tries it. It changes nothing:
+
+```text
+let pattern = Pattern::new(r"[A-Z]{2}-\d+").values(["DE-1", "DE"]).field("orders", "code");
+let result = db.try_pattern(&pattern)?;
+for part in &result.parts {
+    println!("{}..{}: {}", part.start, part.end, part.text);
+}
+```
+
+- **Only the server decides what a pattern means.** The regular expressions of Rust or of another library can give
+  another result.
+- `result.values` has one result for each text. `stops_at` is the byte of the first character that does not fit. It is
+  `None` when the text fits, and when it ends too early.
+- `result.column` has the numbers of records whose value fits, does not fit or is empty. It also has some `examples`
+  that do not fit, and the `condition` for a check.
+- A client with a role of the database gets only the records that it can see. **Others can still have values that do not
+  fit.**
+- The examples and the condition can have data. `{:?}` does not show them, and no error of the client has them or the
+  pattern.
+
+The engine marks this call as a draft.
+
 ## Values
 
 | LobsterDB | In a result or a record | For a field in `param` |

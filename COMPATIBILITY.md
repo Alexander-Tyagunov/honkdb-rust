@@ -22,7 +22,7 @@ The last complete run of the tests was with this version of LobsterDB:
 | Shared cases of the API | 1.12, from the same commit |
 
 `conformance/` has an unchanged copy of the shared cases 1.12 and of `openapi.yaml`, from the commit
-`ee6c5cc0e9d56a5d81ddc4c42de4628958a6f6ae848610cf1bf7281753acd209`. `tests/conformance.rs` runs 280 of the 516 cases. It
+`ee6c5cc0e9d56a5d81ddc4c42de4628958a6f6ae848610cf1bf7281753acd209`. `tests/conformance.rs` runs 292 of the 516 cases. It
 lists each of the others with the reason, in most cases because the client has no call for the route or writes the
 header itself.
 
