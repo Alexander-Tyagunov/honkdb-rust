@@ -4,7 +4,7 @@
 mod common;
 
 use common::{Reply, SAVED, Server};
-use lobsterdb::{
+use honkdb::{
     Change, DryRunResult, Error, HistoryRequest, Json as RawJson, Kind, Record, Value,
     WriteOptions, WriteResult,
 };

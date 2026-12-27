@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use common::{CHECK, EMPTY_QUERY, Reply, Request, SAVED, Server, TOKEN};
-use lobsterdb::{
+use honkdb::{
     Change, Client, Error, FilePlace, Kind, NewFile, Options, Query, Record, Value, WriteOptions,
     WriteResult,
 };
@@ -26,7 +26,7 @@ type Answer = fn(&Request) -> Reply;
 fn info(request: &Request, idempotency: &str) -> Reply {
     let instance = format!("{:032x}", request.number);
     let body = format!(
-        r#"{{"name":"lobsterdb","version":"0.2.0","api":"1","instance":"{instance}",
+        r#"{{"name":"honkdb","version":"0.2.0","api":"1","instance":"{instance}",
         "token":{{"name":"test","role":"write","database_role":null,"can":null,"last_day":null}},
         "idempotency":{idempotency},"request_check":true,"limits":{{"rows":100000}}}}"#
     );
@@ -46,7 +46,7 @@ fn kept(request: &Request, ids: &str) -> Reply {
     let body = format!(
         r#"{{"committed":true,"inserted_ids":{ids},"change":7,"defaults_complete":false}}"#
     );
-    Reply::json(request, body).with("Lobster-Replayed", "yes")
+    Reply::json(request, body).with("Honk-Replayed", "yes")
 }
 
 /// Both functions get the number of their request, starting with 1.
@@ -265,7 +265,7 @@ fn a_complete_answer_is_never_asked_for_again() {
         ("a name two times", |request| {
             Reply::json(request, r#"{"committed":true,"committed":true}"#)
         }),
-        ("another API", |request| saved(request).without("Lobster-Api-Version")),
+        ("another API", |request| saved(request).without("Honk-Api-Version")),
         ("a redirect", |request| {
             Reply::new(request, 307, "text/plain", "").with("Location", "/v1/write")
         }),
@@ -435,7 +435,7 @@ fn a_server_without_keys_gets_no_key_and_no_second_try() {
         ("no time", |request| info(request, "{}")),
         ("the time null", |request| info(request, r#"{"seconds":null}"#)),
         ("the time 0", |request| info(request, r#"{"seconds":0}"#)),
-        ("no member", |request| Reply::json(request, r#"{"name":"lobsterdb"}"#)),
+        ("no member", |request| Reply::json(request, r#"{"name":"honkdb"}"#)),
         ("no route", |request| Reply::error(request, 404, "not_found")),
         ("no right", |request| Reply::error(request, 403, "forbidden")),
     ];
@@ -649,7 +649,7 @@ fn only_one_right_header_marks_a_kept_answer() {
     ];
     for (values, expected) in cases {
         let server = start(move |request, _| {
-            values.iter().fold(saved(request), |reply, value| reply.with("Lobster-Replayed", value))
+            values.iter().fold(saved(request), |reply, value| reply.with("Honk-Replayed", value))
         });
         assert_eq!(write(&client(&server)).unwrap().replayed, expected, "{values:?}");
         // Without a key, the server cannot have kept an answer.

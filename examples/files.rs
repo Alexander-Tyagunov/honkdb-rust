@@ -4,10 +4,10 @@
 use std::fs::OpenOptions;
 use std::io::Write;
 
-use lobsterdb::{Change, Client, FilePlace, NewFile, Record, WriteOptions};
+use honkdb::{Change, Client, FilePlace, NewFile, Record, WriteOptions};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let db = Client::new(&std::env::var("LOBSTER_URL")?, &std::env::var("LOBSTER_TOKEN")?)?;
+    let db = Client::new(&std::env::var("HONK_URL")?, &std::env::var("HONK_TOKEN")?)?;
     let title = Record::from([("name", "title".into()), ("type", "string".into())]);
     let scan = Record::from([("name", "scan".into()), ("type", "file".into())]);
     let documents = Change::operation(

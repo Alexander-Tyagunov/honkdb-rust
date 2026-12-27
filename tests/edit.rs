@@ -9,7 +9,7 @@ use std::thread;
 use std::time::Duration;
 
 use common::{CHECK, EMPTY_QUERY, Reply, Request, SAVED, Server};
-use lobsterdb::{
+use honkdb::{
     Change, Client, Error, HistoryRequest, Json, Kind, Query, Record, Value, WriteOptions,
     WriteResult,
 };

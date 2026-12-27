@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use common::{CHECK, EMPTY_QUERY, Reply, Request, Server};
-use lobsterdb::{Client, Error, Kind, Query, Value};
+use honkdb::{Client, Error, Kind, Query, Value};
 
 const LINES: &str = "application/x-ndjson";
 const HEAD: &str = r#"{"columns":["id","name"],"types":["int","string"]}"#;

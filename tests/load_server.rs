@@ -1,10 +1,10 @@
-//! Exports and loads with a real server. As `server.rs`, these tests need `LOBSTER_BIN`.
+//! Exports and loads with a real server. As `server.rs`, these tests need `HONK_BIN`.
 #![allow(clippy::expect_used, clippy::indexing_slicing, clippy::panic, clippy::unwrap_used)]
 
 mod common;
 
 use common::real::{RealServer, losing};
-use lobsterdb::{Change, Client, Json, Kind, LoadOptions, Options, Query, Record, Value};
+use honkdb::{Change, Client, Json, Kind, LoadOptions, Options, Query, Record, Value};
 
 const COUNT: usize = 30_000;
 
@@ -29,7 +29,7 @@ fn count(db: &Client) -> usize {
 }
 
 #[test]
-#[ignore = "needs LOBSTER_BIN"]
+#[ignore = "needs HONK_BIN"]
 fn many_records_go_in_and_come_out_again() {
     let server = RealServer::start("new");
     let db = server.client("write");
@@ -70,7 +70,7 @@ fn many_records_go_in_and_come_out_again() {
 }
 
 #[test]
-#[ignore = "needs LOBSTER_BIN"]
+#[ignore = "needs HONK_BIN"]
 fn a_line_break_in_json_is_no_new_line() {
     let server = RealServer::start("new");
     let db = server.client("write");
@@ -86,7 +86,7 @@ fn a_line_break_in_json_is_no_new_line() {
 }
 
 #[test]
-#[ignore = "needs LOBSTER_BIN"]
+#[ignore = "needs HONK_BIN"]
 fn a_load_that_is_too_large_saves_nothing() {
     let server = RealServer::start("new");
     let db = server.client("write");
@@ -106,7 +106,7 @@ fn a_load_that_is_too_large_saves_nothing() {
 }
 
 #[test]
-#[ignore = "needs LOBSTER_BIN"]
+#[ignore = "needs HONK_BIN"]
 fn a_lost_answer_saves_a_load_one_time() {
     let server = RealServer::start("new");
     let token = server.token("write");

@@ -4,13 +4,13 @@
 mod common;
 
 use common::{CHECK, EMPTY_QUERY, Reply, Request, SAVED, Server};
-use lobsterdb::{
+use honkdb::{
     Change, Client, Error, ExpectedFile, FileHash, FileInfo, FilePlace, Kind, NewFile, Query,
     Record, Value, WriteOptions,
 };
 
-const HASH: &str = "Lobster-File-Sha256";
-const EXPECTED: &str = "Lobster-File-Expected";
+const HASH: &str = "Honk-File-Sha256";
+const EXPECTED: &str = "Honk-File-Expected";
 /// The hash of `abc`, from FIPS 180-2.
 const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
 /// The hash of an empty file.
@@ -208,7 +208,7 @@ fn the_two_parts_of_a_comparison_go_together() {
     for (request, (path, header)) in requests.iter().zip(expected) {
         assert_eq!((request.method.as_str(), &request.path), ("PUT", &path));
         assert_eq!(request.header(EXPECTED), header, "{path}");
-        assert_eq!(request.header("Lobster-File-Name"), Some("a.txt"));
+        assert_eq!(request.header("Honk-File-Name"), Some("a.txt"));
         assert_eq!(request.text(), "new");
     }
 

@@ -1,9 +1,9 @@
 //! Changes some records. Warning: it changes product 1 and deletes item 1. Use it with the demo shop.
 
-use lobsterdb::{Change, Client, Decimal, Kind, Record, WriteOptions};
+use honkdb::{Change, Client, Decimal, Kind, Record, WriteOptions};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let db = Client::new(&std::env::var("LOBSTER_URL")?, &std::env::var("LOBSTER_TOKEN")?)?;
+    let db = Client::new(&std::env::var("HONK_URL")?, &std::env::var("HONK_TOKEN")?)?;
     let price: Decimal = "24.50".parse()?;
     let changes = [
         Change::insert(

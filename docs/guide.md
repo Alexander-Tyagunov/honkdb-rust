@@ -1,8 +1,8 @@
 # Guide
 
-All examples work with the demo shop. `lobster demo shop.lobster` makes it, and the documentation of the server
-tells how to start a server with it. The examples read the address from `LOBSTER_URL` and the token from
-`LOBSTER_TOKEN`. The client itself does not read variables.
+All examples work with the demo shop. `honk demo shop.honk` makes it, and the documentation of the server
+tells how to start a server with it. The examples read the address from `HONK_URL` and the token from
+`HONK_TOKEN`. The client itself does not read variables.
 
 ## The client
 
@@ -20,10 +20,10 @@ clone uses the same connections.
 This needs a token with the role `read`.
 
 ```rust
-use lobsterdb::{Client, Decimal, Query};
+use honkdb::{Client, Decimal, Query};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let db = Client::new(&std::env::var("LOBSTER_URL")?, &std::env::var("LOBSTER_TOKEN")?)?;
+    let db = Client::new(&std::env::var("HONK_URL")?, &std::env::var("HONK_TOKEN")?)?;
     let least: Decimal = "5.00".parse()?;
     let text = "products | where price > $least | sort -price | select name, price";
     let result = db.query(&Query::new(text).param("least", least))?;
@@ -109,7 +109,7 @@ The engine marks this call as a draft.
 
 ## Values
 
-| LobsterDB | In a result or a record | For a field in `param` |
+| HonkDB | In a result or a record | For a field in `param` |
 | --- | --- | --- |
 | `string`, `choice` | `Value::String` | a text, or `Param::choice("new")` |
 | `bool` | `Value::Bool` | `bool` |
@@ -145,10 +145,10 @@ lost. This needs a token with the role `write`.
 **This example adds 1 to the quantity of item 2.** Try it with the demo shop.
 
 ```rust
-use lobsterdb::{Client, Kind, Record, Value, WriteOptions};
+use honkdb::{Client, Kind, Record, Value, WriteOptions};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let db = Client::new(&std::env::var("LOBSTER_URL")?, &std::env::var("LOBSTER_TOKEN")?)?;
+    let db = Client::new(&std::env::var("HONK_URL")?, &std::env::var("HONK_TOKEN")?)?;
     let options = WriteOptions::new().reason("one more");
     let result = db.edit("items", 2, &["quantity"], &options, |item| {
         // This can run up to 5 times, so it only calculates.
@@ -225,10 +225,10 @@ All changes of one call are saved, or none. This needs a token with the role `wr
 **Warning: this example changes product 1 and deletes item 1.** Try it with the demo shop.
 
 ```rust
-use lobsterdb::{Change, Client, Decimal, Kind, Record, WriteOptions};
+use honkdb::{Change, Client, Decimal, Kind, Record, WriteOptions};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let db = Client::new(&std::env::var("LOBSTER_URL")?, &std::env::var("LOBSTER_TOKEN")?)?;
+    let db = Client::new(&std::env::var("HONK_URL")?, &std::env::var("HONK_TOKEN")?)?;
     let price: Decimal = "24.50".parse()?;
     let changes = [
         Change::insert(
@@ -362,7 +362,7 @@ No record changes, and the server writes the new name into the links, unique gro
 
 - **Everything outside the database keeps the old name**, for example your programs, their queries, imports and charts.
   They fail with the code `unknown_name` afterwards. The text `outside` of a dry run says this.
-- **After the first rename, older versions of LobsterDB cannot open the file.** The text `older_versions` of a dry run
+- **After the first rename, older versions of HonkDB cannot open the file.** The text `older_versions` of a dry run
   says this. It is `None` when the file is like this already.
 - No undo takes a rename back. Send a second rename with the old name.
 - A name that another field or collection had before gives the code `name_retired`. Take another name.
@@ -433,11 +433,11 @@ write can be saved twice.
 - The function of `edit` does not run again because of a lost answer.
 - **`Kind::UnknownOutcome` can still come**, when no try got a clear answer. If you call `write` again then, it has a
   new key and can save the changes a second time. So look first, as above.
-- **All servers behind one address must be one LobsterDB**, and not copies. A copy, or a database that somebody
+- **All servers behind one address must be one HonkDB**, and not copies. A copy, or a database that somebody
   restored from a backup, does not know the newer keys.
 - A token can have 200,000 keys that the server still keeps. With the usual time of the server, this is about 47 writes
   in a second. Above that, the server is busy and saves nothing. So put several changes into one `write`.
-- LobsterDB 0.1.0 cannot open the database after the first write with a key.
+- HonkDB 0.1.0 cannot open the database after the first write with a key.
 
 ### Saved, answer unavailable
 
@@ -458,10 +458,10 @@ saved it, so choose the path yourself.
 use std::fs::OpenOptions;
 use std::io::Write;
 
-use lobsterdb::{Change, Client, FilePlace, NewFile, Record, WriteOptions};
+use honkdb::{Change, Client, FilePlace, NewFile, Record, WriteOptions};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let db = Client::new(&std::env::var("LOBSTER_URL")?, &std::env::var("LOBSTER_TOKEN")?)?;
+    let db = Client::new(&std::env::var("HONK_URL")?, &std::env::var("HONK_TOKEN")?)?;
     let title = Record::from([("name", "title".into()), ("type", "string".into())]);
     let scan = Record::from([("name", "scan".into()), ("type", "file".into())]);
     let documents = Change::operation(
@@ -574,7 +574,7 @@ wrong `replaces` in the same way. When an answer was lost and you call `forget` 
 mean that the first call worked.
 
 **`forget` leaves the text in the history and in backups.** Only the owner of the database can remove it from the
-history, with `lobster purge`, which does not change backups.
+history, with `honk purge`, which does not change backups.
 
 ### Links and vectors
 
@@ -628,7 +628,7 @@ This cannot happen after `remember` itself: an answer without its note is a `Kin
 | `NoteExists` | The agent memory has another note with this topic. Nothing was saved |
 | `Busy` | The server has no place for the call now |
 | `Server` | The server failed |
-| `Protocol` | The answer is not a valid one of a LobsterDB server |
+| `Protocol` | The answer is not a valid one of a HonkDB server |
 | `UnknownOutcome` | A write was sent, and it can be saved or not. A code that the client does not know has it too |
 
 `error.code()` is the reason for programs, such as `not_unique`. Five codes come from the client:
@@ -640,7 +640,7 @@ This cannot happen after `remember` itself: an answer without its note is a `Kin
 - `repeated_name`: an object of the answer has a name twice, so its meaning is not clear.
 - `invalid_text`: a name in the answer has only one half of a character, such as `\ud800`, so it is not a text.
 - `request_check_failed`: the server did not return the check value of the request correctly. Perhaps a proxy removed
-  it or mixed up two answers, or the server is older than LobsterDB 0.2.0. See
+  it or mixed up two answers, or the server is older than HonkDB 0.2.0. See
   [Connections and safety](#connections-and-safety) and [Compatibility](../COMPATIBILITY.md).
 - `file_hash_mismatch`: the content of a download does not have the hash that the server sent with it.
 
@@ -735,7 +735,7 @@ for collection in &db.schema()?.collections {
   for the certificates reads them. They change nothing with `Options::root_cas`.
 - With TLS 1.3, the client offers the post-quantum key exchange X25519MLKEM768 and uses it when the server supports it.
   Otherwise the key exchange is a classical one. Certificates still have classical signatures.
-- Each request has a new random value in `Lobster-Request-Check`, and the client uses an answer only when it has the
+- Each request has a new random value in `Honk-Request-Check`, and the client uses an answer only when it has the
   same value. This finds an answer that belongs to another request, for example after an error in a proxy. It does
   not prove who the server is: only TLS does that.
 - A connection is used again for up to 5 s after a call. At most 64 are open at the same time, and another call

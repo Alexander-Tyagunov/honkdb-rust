@@ -51,13 +51,13 @@ impl fmt::Debug for FilePlace {
 /// [`FileHash::as_str`] shows it. Do not write it into a log.
 ///
 /// ```
-/// use lobsterdb::FileHash;
+/// use honkdb::FileHash;
 ///
 /// let hash = FileHash::of(b"abc");
 /// assert!(hash.as_str().starts_with("ba7816bf"));
 /// assert_eq!(hash.as_str().parse::<FileHash>()?, hash);
 /// assert!("".parse::<FileHash>().is_err());
-/// # Ok::<(), lobsterdb::Error>(())
+/// # Ok::<(), honkdb::Error>(())
 /// ```
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct FileHash(String);

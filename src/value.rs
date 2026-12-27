@@ -319,7 +319,7 @@ impl<T: Into<Value>> From<Vec<T>> for Value {
 /// The fields of a record, or the members of an object.
 ///
 /// ```
-/// use lobsterdb::Record;
+/// use honkdb::Record;
 ///
 /// let product = Record::from([("name", "Cup".into()), ("stock", 12.into())]);
 /// assert_eq!(product.len(), 2);

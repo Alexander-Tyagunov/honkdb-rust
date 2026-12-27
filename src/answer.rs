@@ -367,7 +367,7 @@ pub struct DryRunResult {
     /// A text for a person about a rename: what keeps the old name, because it is outside the database. Do not compare
     /// it, and nor the next two.
     pub outside: Option<String>,
-    /// A text for a person: after this write, older versions of LobsterDB cannot open the file.
+    /// A text for a person: after this write, older versions of HonkDB cannot open the file.
     pub older_versions: Option<String>,
     /// A text for the owner about the risk of [`Change::reuse_names`](crate::Change::reuse_names).
     pub reuse_risk: Option<String>,

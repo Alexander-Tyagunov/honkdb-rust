@@ -1,11 +1,11 @@
-//! Other names for fields and collections with a real server. As `server.rs`, these tests need `LOBSTER_BIN`, and a
+//! Other names for fields and collections with a real server. As `server.rs`, these tests need `HONK_BIN`, and a
 //! server that has `rename_field` in `schema_changes`. `write_keys_server.rs` has the tests with lost answers.
 #![allow(clippy::expect_used, clippy::indexing_slicing, clippy::panic, clippy::unwrap_used)]
 
 mod common;
 
 use common::real::RealServer;
-use lobsterdb::{
+use honkdb::{
     Change, Client, Error, HistoryRequest, Kind, Query, Record, Value, WriteOptions, WriteResult,
 };
 
@@ -46,7 +46,7 @@ fn code(error: &Error) -> &str {
 }
 
 #[test]
-#[ignore = "needs LOBSTER_BIN"]
+#[ignore = "needs HONK_BIN"]
 fn a_new_name_keeps_the_records() {
     let (_server, admin, writer) = start(&[]);
     let changes = writer.info().unwrap().schema_changes;
@@ -99,7 +99,7 @@ fn a_new_name_keeps_the_records() {
 }
 
 #[test]
-#[ignore = "needs LOBSTER_BIN"]
+#[ignore = "needs HONK_BIN"]
 fn only_the_owner_can_use_an_old_name_again() {
     let (_server, admin, writer) = start(&[]);
     let back = || Change::rename_field("customers", "mobile", "phone");
@@ -136,7 +136,7 @@ fn only_the_owner_can_use_an_old_name_again() {
 }
 
 #[test]
-#[ignore = "needs LOBSTER_BIN"]
+#[ignore = "needs HONK_BIN"]
 fn the_owner_sees_the_rules_with_a_new_text() {
     let role =
         |name: &str, rule: &str| Record::from([("name", name.into()), ("rule", rule.into())]);
@@ -156,7 +156,7 @@ fn the_owner_sees_the_rules_with_a_new_text() {
 }
 
 #[test]
-#[ignore = "needs LOBSTER_BIN"]
+#[ignore = "needs HONK_BIN"]
 fn an_undo_and_a_purge_tell_what_stays() {
     let (_server, admin, _) = start(&[]);
     let set = Change::update("customers", 1, Record::from([("mail", "b".into())]));
@@ -165,7 +165,8 @@ fn an_undo_and_a_purge_tell_what_stays() {
     let plan = admin.dry_run(&[undo()], &WriteOptions::new()).unwrap();
     assert!(plan.schema_kept && plan.other.is_empty(), "{plan:?}");
     let saved = write(&admin, undo()).unwrap();
-    assert_eq!((saved.schema_kept, saved.other.is_empty()), (Some(true), true), "{saved:?}");
+    assert_eq!(saved.schema_kept, Some(true), "{saved:?}");
+    assert!(saved.other.keys().eq(["undone_records"]), "{saved:?}");
     let rows = admin.query(&Query::new("customers | select mail")).unwrap().rows;
     assert_eq!(rows, [[Value::from("a")]]);
     admin.query(&Query::new("others")).unwrap();

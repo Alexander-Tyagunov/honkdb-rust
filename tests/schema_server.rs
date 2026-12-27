@@ -1,11 +1,11 @@
-//! New fields, and files with their hashes, with a real server. As `server.rs`, these tests need `LOBSTER_BIN`, and
+//! New fields, and files with their hashes, with a real server. As `server.rs`, these tests need `HONK_BIN`, and
 //! a server that has `add_fields` in `schema_changes`.
 #![allow(clippy::expect_used, clippy::indexing_slicing, clippy::panic, clippy::unwrap_used)]
 
 mod common;
 
 use common::real::{RealServer, losing};
-use lobsterdb::{
+use honkdb::{
     Change, Client, Error, ExpectedFile, FileHash, FilePlace, Kind, NewFile, Options, Query,
     Record, Roles, Value, WriteOptions,
 };
@@ -19,7 +19,7 @@ fn create(name: &str, fields: Vec<Record>) -> Change {
 }
 
 #[test]
-#[ignore = "needs LOBSTER_BIN"]
+#[ignore = "needs HONK_BIN"]
 fn new_fields_and_the_roles_that_can_use_them() {
     let server = RealServer::start("new");
     let (admin, writer) = (server.client("admin"), server.client("write"));
@@ -100,7 +100,7 @@ fn new_fields_and_the_roles_that_can_use_them() {
 }
 
 #[test]
-#[ignore = "needs LOBSTER_BIN"]
+#[ignore = "needs HONK_BIN"]
 fn a_repeated_answer_does_not_tell_the_new_fields() {
     let server = RealServer::start("new");
     let token = server.token("admin");
@@ -139,7 +139,7 @@ fn expected(content: &str) -> ExpectedFile {
 }
 
 #[test]
-#[ignore = "needs LOBSTER_BIN"]
+#[ignore = "needs HONK_BIN"]
 fn an_upload_replaces_only_the_expected_file() {
     let (server, token) = with_file("one");
     let db = Client::new(&server.url(), &token).unwrap();
@@ -178,7 +178,7 @@ fn an_upload_replaces_only_the_expected_file() {
 }
 
 #[test]
-#[ignore = "needs LOBSTER_BIN"]
+#[ignore = "needs HONK_BIN"]
 fn a_lost_upload_is_not_sent_again() {
     let (server, token) = with_file("one");
     let proxy = losing(&server, "PUT", "/v1/file");
@@ -195,7 +195,7 @@ fn a_lost_upload_is_not_sent_again() {
 }
 
 #[test]
-#[ignore = "needs LOBSTER_BIN"]
+#[ignore = "needs HONK_BIN"]
 fn an_update_and_a_delete_can_expect_a_file() {
     let (server, token) = with_file("one");
     let db = Client::new(&server.url(), &token).unwrap();

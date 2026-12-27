@@ -10,13 +10,13 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use lobsterdb::{Client, Options};
+use honkdb::{Client, Options};
 use rustls::{
     HandshakeKind, NamedGroup, ProtocolVersion, ServerConfig, ServerConnection, StreamOwned,
 };
 
 pub const TOKEN: &str = "test-only-token-7d1f";
-pub const CHECK: &str = "Lobster-Request-Check";
+pub const CHECK: &str = "Honk-Request-Check";
 
 pub const EMPTY_QUERY: &str = concat!(
     r#"{"columns":[],"types":[],"rows":[],"#,
@@ -68,8 +68,8 @@ impl Reply {
     pub fn new(request: &Request, status: u16, kind: &str, body: impl Into<Vec<u8>>) -> Self {
         let mut headers = vec![
             ("Content-Type".to_owned(), kind.to_owned()),
-            ("Lobster-Api-Version".to_owned(), "1".to_owned()),
-            ("Lobster-Request-Id".to_owned(), format!("{:032x}", request.number)),
+            ("Honk-Api-Version".to_owned(), "1".to_owned()),
+            ("Honk-Request-Id".to_owned(), format!("{:032x}", request.number)),
         ];
         if let Some(check) = request.header(CHECK) {
             headers.push((CHECK.to_owned(), check.to_owned()));
@@ -266,14 +266,14 @@ impl Server {
         format!("http://{}", self.address)
     }
 
-    /// A server with write keys, which gives this answer to each write, with these values of `Lobster-Replayed`.
+    /// A server with write keys, which gives this answer to each write, with these values of `Honk-Replayed`.
     pub fn replaying(answer: impl Into<String>, values: &'static [&'static str]) -> Self {
         let answer = answer.into();
         Self::start(move |request| match request.path.as_str() {
             "/v1/info" => Reply::json(request, r#"{"version":"0","idempotency":{"seconds":3600}}"#),
             _ => {
                 let reply = Reply::json(request, answer.clone());
-                values.iter().fold(reply, |reply, value| reply.with("Lobster-Replayed", value))
+                values.iter().fold(reply, |reply, value| reply.with("Honk-Replayed", value))
             }
         })
     }

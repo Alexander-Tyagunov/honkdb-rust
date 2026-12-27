@@ -46,6 +46,7 @@ const NOTHING_SAVED: &[&str] = &[
     "method_not_allowed",
     "name_retired",
     "no_backup_dir",
+    "no_views",
     "not_allowed",
     "not_found",
     "not_unique",
@@ -76,7 +77,7 @@ pub(crate) const JSON: &str = "application/json";
 pub(crate) const LINES: &str = "application/x-ndjson";
 
 /// The header that joins an answer to its request.
-const CHECK: &str = "lobster-request-check";
+const CHECK: &str = "honk-request-check";
 
 /// One call, and what the client can do when it fails.
 #[derive(Clone, Copy)]
@@ -367,7 +368,7 @@ impl Transport {
             lease.conn = Some(conn);
         }
         // The server keeps an answer only for a key, so without one the header is wrong and counts for nothing.
-        let is_replayed = call.key.is_some() && head.only("lobster-replayed") == Some("yes");
+        let is_replayed = call.key.is_some() && head.only("honk-replayed") == Some("yes");
         // The work on the answer has only the time that is left.
         let body = Body { bytes: body, clock: Clock::until(limit.end), is_replayed };
         let answer = Answer { head, body, request_id, lease, rest };
@@ -381,9 +382,9 @@ impl Transport {
 
     fn head(&self, call: &Call<'_>, check: &str) -> Result<Zeroizing<Vec<u8>>, Error> {
         let mut headers = vec![
-            ("User-Agent", "lobsterdb-rust"),
+            ("User-Agent", "honkdb-rust"),
             ("Accept", call.wants),
-            ("Lobster-Request-Check", check),
+            ("Honk-Request-Check", check),
         ];
         if !call.sends.is_empty() {
             headers.push(("Content-Type", call.sends));
@@ -392,10 +393,10 @@ impl Transport {
             headers.push(("Idempotency-Key", key.secret()));
         }
         if !call.file_name.is_empty() {
-            headers.push(("Lobster-File-Name", call.file_name));
+            headers.push(("Honk-File-Name", call.file_name));
         }
         if !call.expected_file.is_empty() {
-            headers.push(("Lobster-File-Expected", call.expected_file));
+            headers.push(("Honk-File-Expected", call.expected_file));
         }
         RequestHead {
             method: call.method,
@@ -495,14 +496,14 @@ fn receive(
         return Err(Problem::Late);
     }
     conn.last_id.clone_from(&request_id);
-    if head.only("lobster-api-version") != Some("1") {
-        return Err(Problem::Refused("the answer does not come from the API of LobsterDB"));
+    if head.only("honk-api-version") != Some("1") {
+        return Err(Problem::Refused("the answer does not come from the API of HonkDB"));
     }
     let max = match head.status {
         200 => {
             let kind = head.only("content-type").and_then(files::media_type);
             if kind.as_deref() != Some(call.wants) || head.has("content-encoding") {
-                return Err(Problem::Refused("the answer is not one of a LobsterDB server"));
+                return Err(Problem::Refused("the answer is not one of a HonkDB server"));
             }
             call.max
         }
@@ -535,7 +536,7 @@ fn read_line(conn: &mut Conn, place: &mut Place) -> Result<Option<Vec<u8>>, Prob
 fn read_request_id(head: &Head) -> Option<String> {
     let is_id =
         |id: &&str| id.len() == 32 && id.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'));
-    head.only("lobster-request-id").filter(is_id).map(str::to_owned)
+    head.only("honk-request-id").filter(is_id).map(str::to_owned)
 }
 
 /// Makes the error for a status from 400 on.

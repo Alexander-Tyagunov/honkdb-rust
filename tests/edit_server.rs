@@ -1,5 +1,5 @@
 //! `edit` and `Change::expected` with a real server and several clients at the same moment. As `server.rs`, these
-//! tests need `LOBSTER_BIN`.
+//! tests need `HONK_BIN`.
 #![allow(clippy::expect_used, clippy::indexing_slicing, clippy::panic, clippy::unwrap_used)]
 
 mod common;
@@ -10,7 +10,7 @@ use std::thread;
 
 use common::real::{RealServer, forward};
 use common::{Random, Reply, Server};
-use lobsterdb::{
+use honkdb::{
     Appointment, Change, Client, Date, Decimal, Error, Kind, Options, Query, Record, Timestamp,
     Value, WriteOptions,
 };
@@ -66,7 +66,7 @@ fn race(clients: &[Client; 2], changes: [Change; 2]) -> [Result<(), Error>; 2] {
 }
 
 #[test]
-#[ignore = "needs LOBSTER_BIN"]
+#[ignore = "needs HONK_BIN"]
 fn one_of_two_clients_wins_each_time() {
     let (server, token) = start();
     let clients = [(); 2].map(|()| Client::new(&server.url(), &token).unwrap());
@@ -89,7 +89,7 @@ fn one_of_two_clients_wins_each_time() {
 }
 
 #[test]
-#[ignore = "needs LOBSTER_BIN"]
+#[ignore = "needs HONK_BIN"]
 fn without_expected_values_the_last_client_wins() {
     let (server, token) = start();
     let clients = [(); 2].map(|()| Client::new(&server.url(), &token).unwrap());
@@ -103,7 +103,7 @@ fn without_expected_values_the_last_client_wins() {
 }
 
 #[test]
-#[ignore = "needs LOBSTER_BIN"]
+#[ignore = "needs HONK_BIN"]
 fn changes_of_different_fields_both_stay() {
     let (server, token) = start();
     let clients = [(); 2].map(|()| Client::new(&server.url(), &token).unwrap());
@@ -117,7 +117,7 @@ fn changes_of_different_fields_both_stay() {
 }
 
 #[test]
-#[ignore = "needs LOBSTER_BIN"]
+#[ignore = "needs HONK_BIN"]
 fn no_addition_is_lost() {
     const ADDITIONS: i64 = 100;
     let (server, token) = start();
@@ -153,7 +153,7 @@ fn no_addition_is_lost() {
 }
 
 #[test]
-#[ignore = "needs LOBSTER_BIN"]
+#[ignore = "needs HONK_BIN"]
 fn cut_connections_give_no_wrong_success() {
     const CALLS: usize = 100;
     let (server, token) = start();
@@ -218,7 +218,7 @@ fn runs_with(kind: &str, value: Value) -> usize {
 }
 
 #[test]
-#[ignore = "needs LOBSTER_BIN"]
+#[ignore = "needs HONK_BIN"]
 fn the_server_finds_its_own_values_equal() {
     let values: [(&str, Value); 12] = [
         ("decimal", "12345678901234567890.123456789".parse::<Decimal>().unwrap().into()),
@@ -241,7 +241,7 @@ fn the_server_finds_its_own_values_equal() {
 
 /// `edit` needs a server that reads each float exactly. COMPATIBILITY.md tells more.
 #[test]
-#[ignore = "needs LOBSTER_BIN"]
+#[ignore = "needs HONK_BIN"]
 fn the_server_finds_its_own_floats_equal() {
     let server = RealServer::start("new");
     let db = server.client("admin");
@@ -267,7 +267,7 @@ fn the_server_finds_its_own_floats_equal() {
 }
 
 #[test]
-#[ignore = "needs LOBSTER_BIN"]
+#[ignore = "needs HONK_BIN"]
 fn some_records_and_fields_cannot_be_edited() {
     let server = RealServer::start("new");
     let db = server.client("admin");
@@ -287,7 +287,7 @@ fn some_records_and_fields_cannot_be_edited() {
 }
 
 #[test]
-#[ignore = "needs LOBSTER_BIN"]
+#[ignore = "needs HONK_BIN"]
 fn a_field_can_have_the_name_of_a_word() {
     let server = RealServer::start("new");
     let db = server.client("admin");
@@ -319,7 +319,7 @@ fn a_field_can_have_the_name_of_a_word() {
 
 /// Shows that no field and no collection can have a name that the client refuses.
 #[test]
-#[ignore = "needs LOBSTER_BIN"]
+#[ignore = "needs HONK_BIN"]
 fn the_server_refuses_the_same_names() {
     let server = RealServer::start("new");
     let db = server.client("admin");

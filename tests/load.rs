@@ -6,7 +6,7 @@ mod common;
 use std::collections::BTreeMap;
 
 use common::{Reply, Server};
-use lobsterdb::{Change, Error, Json, Kind, LoadOptions, LoadResult, Record, Value};
+use honkdb::{Change, Error, Json, Kind, LoadOptions, LoadResult, Record, Value};
 
 const INFO: &str = r#"{"version":"0","idempotency":{"seconds":3600}}"#;
 
@@ -196,7 +196,7 @@ fn a_lost_answer_is_sent_again_only_with_a_key() {
             ("/v1/info", _) => Reply::json(request, INFO),
             (_, 1 | 2) => Reply::nothing(request),
             _ => Reply::json(request, answer(r#","refs_complete":false"#))
-                .with("Lobster-Replayed", "yes"),
+                .with("Honk-Replayed", "yes"),
         })
     };
     let server = start();

@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use common::{CHECK, Reply, Request, SAVED, Server, TOKEN};
-use lobsterdb::{
+use honkdb::{
     Change, Client, Date, Decimal, DryRunResult, Error, Json, Kind, NewNote, Options, Recall,
     RecallResult, Record, Timestamp, Until, Value, Vector, WriteOptions, WriteResult,
 };
@@ -443,7 +443,7 @@ fn wrong_notes_of_a_write_are_a_wrong_answer() {
 fn a_repeated_answer_does_not_tell_the_notes() {
     let server = with_keys(|request, write| match write {
         1 => Reply::nothing(request),
-        _ => Reply::json(request, SAVED).with("Lobster-Replayed", "yes"),
+        _ => Reply::json(request, SAVED).with("Honk-Replayed", "yes"),
     });
     let changes = [Change::remember(note()), Change::delete("things", 1)];
     let result = key_client(&server).write(&changes, &none()).unwrap();
@@ -542,7 +542,7 @@ fn forget_follows_the_rules_of_a_write() {
 
         let server = with_keys(move |request, write| match write {
             1 => lose(request),
-            _ => Reply::json(request, SAVED).with("Lobster-Replayed", "yes"),
+            _ => Reply::json(request, SAVED).with("Honk-Replayed", "yes"),
         });
         assert!(key_client(&server).forget(7, 3, &none()).unwrap().replayed);
         let sent = writes(&server);

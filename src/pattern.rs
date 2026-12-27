@@ -12,7 +12,7 @@ use crate::request;
 /// The server checks the pattern. It has a limit of 1,000 bytes for it, and of 20 texts with 64 KiB together.
 ///
 /// ```
-/// use lobsterdb::Pattern;
+/// use honkdb::Pattern;
 ///
 /// let pattern = Pattern::new(r"[A-Z]{2}-\d+").values(["DE-1", "DE"]).field("orders", "code");
 /// ```

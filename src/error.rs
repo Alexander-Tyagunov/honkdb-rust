@@ -8,8 +8,8 @@ use crate::json::{self, Body};
 use crate::scan::{Excess, Names};
 
 /// Some test builds with the number 0.1.0 send the header too, so the client checks the header and not the version.
-const WRONG_CHECK: &str = "the server did not return the header Lobster-Request-Check correctly. This client \
-    needs LobsterDB 0.2.0 or later. A proxy or a mixed-up answer can be \
+const WRONG_CHECK: &str = "the server did not return the header Honk-Request-Check correctly. This client \
+    needs HonkDB 0.2.0 or later. A proxy or a mixed-up answer can be \
     the cause too";
 
 /// The code for an answer that goes over a limit of this client. The server has `result_too_large` for its own.
@@ -63,7 +63,7 @@ pub enum Kind {
     Busy,
     /// The server failed.
     Server,
-    /// The answer is not one of a LobsterDB server, is cut, is too large, or belongs to another request.
+    /// The answer is not one of a HonkDB server, is cut, is too large, or belongs to another request.
     Protocol,
     /// A write was sent, but there is no clear answer, or its error has a code that this version does not know.
     /// It can be saved. Look at the data before you send
@@ -176,7 +176,7 @@ impl Error {
         if body.clock.is_over() {
             return Self::new(Kind::Timeout, op, "the time was over before the answer was read");
         }
-        let mut error = Self::protocol(op, "the answer is not one of a LobsterDB server");
+        let mut error = Self::protocol(op, "the answer is not one of a HonkDB server");
         let (code, reason) = match names {
             Some(Names::Repeated) => ("repeated_name", "a name is there twice in the answer"),
             Some(Names::Invalid) => ("invalid_text", "a name in the answer is not a valid text"),
@@ -314,7 +314,7 @@ impl Error {
     /// is in the text of the error. The server has the code `"result_too_large"` for its own limit.
     /// `"repeated_name"`: an object of the answer has a name twice, so its
     /// meaning is not clear. `"invalid_text"`: a name in the answer has only one half of a character.
-    /// `"request_check_failed"`: the answer does not have the value of `Lobster-Request-Check` that the request
+    /// `"request_check_failed"`: the answer does not have the value of `Honk-Request-Check` that the request
     /// had. `"file_hash_mismatch"`: a downloaded file does not have the hash that the server sent with it.
     /// [`Client::edit`](crate::Client::edit) also gives `"record_not_found"` itself, then without a status.
     pub fn code(&self) -> Option<&str> {
@@ -387,7 +387,7 @@ fn is_code(text: &str) -> bool {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let parts = &self.0;
-        write!(f, "lobsterdb: {}", parts.kind.name())?;
+        write!(f, "honkdb: {}", parts.kind.name())?;
         if !parts.op.is_empty() {
             write!(f, ": {}", parts.op)?;
         }
