@@ -78,8 +78,8 @@ impl Options {
     /// - The client makes at most 3 tries, all in the time of the call. A slow answer gets no second try.
     /// - [`Kind::UnknownOutcome`](crate::Kind::UnknownOutcome) can still come. A new call has a new key, so it
     ///   can save the changes a second time. Look at the data first.
-    /// - All servers behind one address must be one LobsterDB, and not copies.
-    /// - LobsterDB 0.1.0 cannot open a database after the first write with a key.
+    /// - All servers behind one address must be one HonkDB, and not copies.
+    /// - HonkDB 0.1.0 cannot open a database after the first write with a key.
     ///
     /// The guide has more about it.
     pub fn write_keys(mut self, write_keys: bool) -> Self {

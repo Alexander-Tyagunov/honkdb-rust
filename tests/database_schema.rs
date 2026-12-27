@@ -4,7 +4,7 @@
 mod common;
 
 use common::{Reply, Server};
-use lobsterdb::{Error, Kind, Schema, SchemaHistory};
+use honkdb::{Error, Kind, Schema, SchemaHistory};
 use serde_json::{Value as Json, json};
 
 fn good() -> Json {

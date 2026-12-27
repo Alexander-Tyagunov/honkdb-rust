@@ -1,5 +1,5 @@
 //! `Options::write_keys` with a real server that loses answers and starts again. As `server.rs`, these tests need
-//! `LOBSTER_BIN`. Each one compares the number of saved records with what the program was told.
+//! `HONK_BIN`. Each one compares the number of saved records with what the program was told.
 #![allow(clippy::expect_used, clippy::indexing_slicing, clippy::panic, clippy::unwrap_used)]
 
 mod common;
@@ -10,7 +10,7 @@ use std::thread;
 
 use common::real::{RealServer, forward};
 use common::{Random, Reply, Request, Server};
-use lobsterdb::{
+use honkdb::{
     Change, Client, Error, Kind, Options, Query, Record, Value, WriteOptions, WriteResult,
 };
 
@@ -83,7 +83,7 @@ fn assert_saved(answer: &[u8]) {
 }
 
 #[test]
-#[ignore = "needs LOBSTER_BIN"]
+#[ignore = "needs HONK_BIN"]
 fn a_write_is_saved_once_when_the_server_stops_before_its_answer() {
     let (server, token) = start();
     let (url, address) = (server.url(), address(&server));
@@ -102,7 +102,7 @@ fn a_write_is_saved_once_when_the_server_stops_before_its_answer() {
 }
 
 #[test]
-#[ignore = "needs LOBSTER_BIN"]
+#[ignore = "needs HONK_BIN"]
 fn a_write_is_saved_once_when_the_server_starts_again_between_two_tries() {
     let (server, token) = start();
     let (url, address) = (server.url(), address(&server));
@@ -121,7 +121,7 @@ fn a_write_is_saved_once_when_the_server_starts_again_between_two_tries() {
 }
 
 #[test]
-#[ignore = "needs LOBSTER_BIN"]
+#[ignore = "needs HONK_BIN"]
 fn a_server_that_does_not_come_back_gives_an_unknown_outcome() {
     let (server, token) = start();
     let address = address(&server);
@@ -144,7 +144,7 @@ fn a_server_that_does_not_come_back_gives_an_unknown_outcome() {
 }
 
 #[test]
-#[ignore = "needs LOBSTER_BIN"]
+#[ignore = "needs HONK_BIN"]
 fn a_write_is_saved_once_when_a_proxy_fails_after_it() {
     let (server, token) = start();
     let proxy = proxy(address(&server), |request, address| {
@@ -156,7 +156,7 @@ fn a_write_is_saved_once_when_a_proxy_fails_after_it() {
 }
 
 #[test]
-#[ignore = "needs LOBSTER_BIN"]
+#[ignore = "needs HONK_BIN"]
 fn two_programs_with_one_token_do_not_mix_their_writes() {
     const WRITES: i64 = 100;
     let (server, token) = start();
@@ -208,7 +208,7 @@ fn two_programs_with_one_token_do_not_mix_their_writes() {
 }
 
 #[test]
-#[ignore = "needs LOBSTER_BIN"]
+#[ignore = "needs HONK_BIN"]
 fn a_repeated_write_from_before_a_rename_gets_its_answer() {
     let field = || Change::rename_field("things", "n", "number");
     let collection = || Change::rename_collection("things", "items");
@@ -227,7 +227,7 @@ fn a_repeated_write_from_before_a_rename_gets_its_answer() {
 }
 
 #[test]
-#[ignore = "needs LOBSTER_BIN"]
+#[ignore = "needs HONK_BIN"]
 fn a_repeated_rename_does_not_tell_what_it_did() {
     let (server, token) = start();
     let proxy = changing(&server, &token, Vec::new());
@@ -240,7 +240,7 @@ fn a_repeated_rename_does_not_tell_what_it_did() {
 }
 
 #[test]
-#[ignore = "needs LOBSTER_BIN"]
+#[ignore = "needs HONK_BIN"]
 fn a_saved_write_of_a_client_without_its_right_is_reported_as_saved() {
     // Without the whole role, the server does not answer the question about keys either. So the client does not send the
     // write again, and does not know that it is saved.

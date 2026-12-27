@@ -6,7 +6,7 @@ mod common;
 use std::time::Duration;
 
 use common::{EMPTY_QUERY, Reply, SAVED, Server, TOKEN};
-use lobsterdb::{
+use honkdb::{
     Change, Date, Decimal, Error, FilePlace, HistoryRequest, Json, Kind, NewFile, Query, Record,
     Value, WriteOptions,
 };
@@ -40,7 +40,7 @@ fn each_call_sends_its_request() {
             Reply::json(request, r#"{"dry_run":true,"records":[],"more":2}"#)
         }
         "/v1/history" => Reply::json(request, r#"{"changes":[],"more":0}"#),
-        "/v1/backup" => Reply::json(request, r#"{"file":"copy.lobster","records":4}"#),
+        "/v1/backup" => Reply::json(request, r#"{"file":"copy.honk","records":4}"#),
         "/v1/file" if request.method == "GET" => {
             Reply::new(request, 200, "application/octet-stream", [0, 255])
                 .with("Content-Disposition", "attachment; filename*=UTF-8''a%20b.txt")
@@ -97,7 +97,7 @@ fn each_call_sends_its_request() {
         };
         assert_eq!(request.header("Content-Type"), kind, "{path}");
     }
-    assert_eq!(requests[5].header("Lobster-File-Name"), Some("%C3%A9%20b.txt"));
+    assert_eq!(requests[5].header("Honk-File-Name"), Some("%C3%A9%20b.txt"));
     assert_eq!(server.connections(), 1, "all calls can use one connection");
 }
 
@@ -215,7 +215,7 @@ const FEWER: &str = "Ask for fewer rows, fields or entries.";
 fn check_too_large(error: &Error, start: &str, what: &str, limit: &str, end: &str) {
     assert_eq!(error.code(), Some("answer_too_large"), "{what}: {error}");
     let text = format!(
-        "lobsterdb: {start}, code answer_too_large: the answer has too many {what} for this client (limit {limit}){}{end}",
+        "honkdb: {start}, code answer_too_large: the answer has too many {what} for this client (limit {limit}){}{end}",
         if end.is_empty() { "" } else { ". " }
     );
     assert_eq!(error.to_string(), text);

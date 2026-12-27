@@ -1,15 +1,15 @@
 openapi: 3.1.0
 info:
-  title: LobsterDB server
+  title: HonkDB server
   version: "1"
-  summary: One LobsterDB database for many programs and agents.
+  summary: One HonkDB database for many programs and agents.
   description: |
     The contract is this file together with README.md in the same directory. README.md has the rules
     that a schema cannot say: the order of the checks, what a role hides, and when to send a request
     again. `x-state` is `fixed` or `draft`. An SDK can repeat only a request with `x-read: true`.
     No server has a part with `x-served: false` yet: `pages`, `cursor`, `next` and `state` of a query, and the
     code `cursor_expired`. A request with `pages` or `cursor` gets 400.
-    An answer without the header Lobster-Api-Version does not come from this API.
+    An answer without the header Honk-Api-Version does not come from this API.
   license:
     name: Apache-2.0
     identifier: Apache-2.0
@@ -60,9 +60,9 @@ paths:
         "200":
           description: The information
           headers:
-            Lobster-Request-Id: { $ref: "#/components/headers/RequestId" }
-            Lobster-Api-Version: { $ref: "#/components/headers/ApiVersion" }
-            Lobster-Request-Check: { $ref: "#/components/headers/RequestCheck" }
+            Honk-Request-Id: { $ref: "#/components/headers/RequestId" }
+            Honk-Api-Version: { $ref: "#/components/headers/ApiVersion" }
+            Honk-Request-Check: { $ref: "#/components/headers/RequestCheck" }
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Info" }
@@ -80,9 +80,9 @@ paths:
         "200":
           description: Text whose form can change. A program uses /v1/schema.
           headers:
-            Lobster-Request-Id: { $ref: "#/components/headers/RequestId" }
-            Lobster-Api-Version: { $ref: "#/components/headers/ApiVersion" }
-            Lobster-Request-Check: { $ref: "#/components/headers/RequestCheck" }
+            Honk-Request-Id: { $ref: "#/components/headers/RequestId" }
+            Honk-Api-Version: { $ref: "#/components/headers/ApiVersion" }
+            Honk-Request-Check: { $ref: "#/components/headers/RequestCheck" }
           content:
             text/plain:
               schema: { type: string }
@@ -100,9 +100,9 @@ paths:
         "200":
           description: Only the collections and fields that the token can see
           headers:
-            Lobster-Request-Id: { $ref: "#/components/headers/RequestId" }
-            Lobster-Api-Version: { $ref: "#/components/headers/ApiVersion" }
-            Lobster-Request-Check: { $ref: "#/components/headers/RequestCheck" }
+            Honk-Request-Id: { $ref: "#/components/headers/RequestId" }
+            Honk-Api-Version: { $ref: "#/components/headers/ApiVersion" }
+            Honk-Request-Check: { $ref: "#/components/headers/RequestCheck" }
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Schema" }
@@ -128,9 +128,9 @@ paths:
         "200":
           description: The rows
           headers:
-            Lobster-Request-Id: { $ref: "#/components/headers/RequestId" }
-            Lobster-Api-Version: { $ref: "#/components/headers/ApiVersion" }
-            Lobster-Request-Check: { $ref: "#/components/headers/RequestCheck" }
+            Honk-Request-Id: { $ref: "#/components/headers/RequestId" }
+            Honk-Api-Version: { $ref: "#/components/headers/ApiVersion" }
+            Honk-Request-Check: { $ref: "#/components/headers/RequestCheck" }
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Result" }
@@ -154,9 +154,9 @@ paths:
         "200":
           description: The explanation and the results
           headers:
-            Lobster-Request-Id: { $ref: "#/components/headers/RequestId" }
-            Lobster-Api-Version: { $ref: "#/components/headers/ApiVersion" }
-            Lobster-Request-Check: { $ref: "#/components/headers/RequestCheck" }
+            Honk-Request-Id: { $ref: "#/components/headers/RequestId" }
+            Honk-Api-Version: { $ref: "#/components/headers/ApiVersion" }
+            Honk-Request-Check: { $ref: "#/components/headers/RequestCheck" }
           content:
             application/json:
               schema: { $ref: "#/components/schemas/PatternAnswer" }
@@ -180,9 +180,9 @@ paths:
         "200":
           description: A head, one line for each row, and an end
           headers:
-            Lobster-Request-Id: { $ref: "#/components/headers/RequestId" }
-            Lobster-Api-Version: { $ref: "#/components/headers/ApiVersion" }
-            Lobster-Request-Check: { $ref: "#/components/headers/RequestCheck" }
+            Honk-Request-Id: { $ref: "#/components/headers/RequestId" }
+            Honk-Api-Version: { $ref: "#/components/headers/ApiVersion" }
+            Honk-Request-Check: { $ref: "#/components/headers/RequestCheck" }
           content:
             application/x-ndjson:
               schema:
@@ -212,10 +212,10 @@ paths:
         "200":
           description: The changes are on the disk, or the result of a dry run
           headers:
-            Lobster-Replayed: { $ref: "#/components/headers/Replayed" }
-            Lobster-Request-Id: { $ref: "#/components/headers/RequestId" }
-            Lobster-Api-Version: { $ref: "#/components/headers/ApiVersion" }
-            Lobster-Request-Check: { $ref: "#/components/headers/RequestCheck" }
+            Honk-Replayed: { $ref: "#/components/headers/Replayed" }
+            Honk-Request-Id: { $ref: "#/components/headers/RequestId" }
+            Honk-Api-Version: { $ref: "#/components/headers/ApiVersion" }
+            Honk-Request-Check: { $ref: "#/components/headers/RequestCheck" }
           content:
             application/json:
               schema:
@@ -248,10 +248,10 @@ paths:
         "200":
           description: The records are on the disk, or the dry run found no problem
           headers:
-            Lobster-Replayed: { $ref: "#/components/headers/Replayed" }
-            Lobster-Request-Id: { $ref: "#/components/headers/RequestId" }
-            Lobster-Api-Version: { $ref: "#/components/headers/ApiVersion" }
-            Lobster-Request-Check: { $ref: "#/components/headers/RequestCheck" }
+            Honk-Replayed: { $ref: "#/components/headers/Replayed" }
+            Honk-Request-Id: { $ref: "#/components/headers/RequestId" }
+            Honk-Api-Version: { $ref: "#/components/headers/ApiVersion" }
+            Honk-Request-Check: { $ref: "#/components/headers/RequestCheck" }
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Loaded" }
@@ -274,9 +274,9 @@ paths:
         "200":
           description: The changes with the newest first, or the records of one change
           headers:
-            Lobster-Request-Id: { $ref: "#/components/headers/RequestId" }
-            Lobster-Api-Version: { $ref: "#/components/headers/ApiVersion" }
-            Lobster-Request-Check: { $ref: "#/components/headers/RequestCheck" }
+            Honk-Request-Id: { $ref: "#/components/headers/RequestId" }
+            Honk-Api-Version: { $ref: "#/components/headers/ApiVersion" }
+            Honk-Request-Check: { $ref: "#/components/headers/RequestCheck" }
           content:
             application/json:
               schema: { $ref: "#/components/schemas/History" }
@@ -299,9 +299,9 @@ paths:
         "200":
           description: The notes that fit, with the best one first
           headers:
-            Lobster-Request-Id: { $ref: "#/components/headers/RequestId" }
-            Lobster-Api-Version: { $ref: "#/components/headers/ApiVersion" }
-            Lobster-Request-Check: { $ref: "#/components/headers/RequestCheck" }
+            Honk-Request-Id: { $ref: "#/components/headers/RequestId" }
+            Honk-Api-Version: { $ref: "#/components/headers/ApiVersion" }
+            Honk-Request-Check: { $ref: "#/components/headers/RequestCheck" }
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Recalled" }
@@ -323,9 +323,9 @@ paths:
         "200":
           description: The bytes. A browser saves them and never shows them.
           headers:
-            Lobster-Request-Id: { $ref: "#/components/headers/RequestId" }
-            Lobster-Api-Version: { $ref: "#/components/headers/ApiVersion" }
-            Lobster-Request-Check: { $ref: "#/components/headers/RequestCheck" }
+            Honk-Request-Id: { $ref: "#/components/headers/RequestId" }
+            Honk-Api-Version: { $ref: "#/components/headers/ApiVersion" }
+            Honk-Request-Check: { $ref: "#/components/headers/RequestCheck" }
             Cache-Control: { schema: { const: no-store } }
             X-Content-Type-Options: { required: true, schema: { const: nosniff } }
             Content-Security-Policy:
@@ -337,7 +337,7 @@ paths:
               schema:
                 type: string
                 pattern: "^attachment; filename\\*=UTF-8''([A-Za-z0-9._-]|%[0-9A-F]{2})+$"
-            Lobster-File-Sha256:
+            Honk-File-Sha256:
               required: true
               description: The SHA-256 of the content. It is as private as the file.
               schema: { type: string, pattern: "^[0-9a-f]{64}$" }
@@ -356,7 +356,7 @@ paths:
       x-role: write
       x-state: fixed
       parameters:
-        - name: Lobster-File-Name
+        - name: Honk-File-Name
           in: header
           required: true
           description: >
@@ -369,10 +369,10 @@ paths:
           required: false
           description: >
             Draft. With sha256, the server saves the file only when the field has the file of the header
-            Lobster-File-Expected. With null, only when it has no file. Otherwise the answer is 409
+            Honk-File-Expected. With null, only when it has no file. Otherwise the answer is 409
             record_changed.
           schema: { enum: [sha256, "null"] }
-        - name: Lobster-File-Expected
+        - name: Honk-File-Expected
           in: header
           required: false
           description: >
@@ -388,9 +388,9 @@ paths:
         "200":
           description: The file is on the disk
           headers:
-            Lobster-Request-Id: { $ref: "#/components/headers/RequestId" }
-            Lobster-Api-Version: { $ref: "#/components/headers/ApiVersion" }
-            Lobster-Request-Check: { $ref: "#/components/headers/RequestCheck" }
+            Honk-Request-Id: { $ref: "#/components/headers/RequestId" }
+            Honk-Api-Version: { $ref: "#/components/headers/ApiVersion" }
+            Honk-Request-Check: { $ref: "#/components/headers/RequestCheck" }
           content:
             application/json:
               schema: { $ref: "#/components/schemas/FileWritten" }
@@ -408,9 +408,9 @@ paths:
         "200":
           description: The server chose the name
           headers:
-            Lobster-Request-Id: { $ref: "#/components/headers/RequestId" }
-            Lobster-Api-Version: { $ref: "#/components/headers/ApiVersion" }
-            Lobster-Request-Check: { $ref: "#/components/headers/RequestCheck" }
+            Honk-Request-Id: { $ref: "#/components/headers/RequestId" }
+            Honk-Api-Version: { $ref: "#/components/headers/ApiVersion" }
+            Honk-Request-Check: { $ref: "#/components/headers/RequestCheck" }
           content:
             application/json:
               schema:
@@ -433,9 +433,9 @@ paths:
         "200":
           description: The text format of Prometheus
           headers:
-            Lobster-Request-Id: { $ref: "#/components/headers/RequestId" }
-            Lobster-Api-Version: { $ref: "#/components/headers/ApiVersion" }
-            Lobster-Request-Check: { $ref: "#/components/headers/RequestCheck" }
+            Honk-Request-Id: { $ref: "#/components/headers/RequestId" }
+            Honk-Api-Version: { $ref: "#/components/headers/ApiVersion" }
+            Honk-Request-Check: { $ref: "#/components/headers/RequestCheck" }
           content:
             text/plain:
               schema: { type: string }
@@ -468,7 +468,7 @@ components:
       schema: { const: "yes" }
   parameters:
     RequestCheck:
-      name: Lobster-Request-Check
+      name: Honk-Request-Check
       in: header
       required: false
       description: >-
@@ -488,18 +488,18 @@ components:
     Ok:
       description: The text "ok" and a line end
       headers:
-        Lobster-Request-Id: { $ref: "#/components/headers/RequestId" }
-        Lobster-Api-Version: { $ref: "#/components/headers/ApiVersion" }
-        Lobster-Request-Check: { $ref: "#/components/headers/RequestCheck" }
+        Honk-Request-Id: { $ref: "#/components/headers/RequestId" }
+        Honk-Api-Version: { $ref: "#/components/headers/ApiVersion" }
+        Honk-Request-Check: { $ref: "#/components/headers/RequestCheck" }
       content:
         text/plain:
           schema: { const: "ok\n" }
     Busy:
       description: No free place. Nothing was saved.
       headers:
-        Lobster-Request-Id: { $ref: "#/components/headers/RequestId" }
-        Lobster-Api-Version: { $ref: "#/components/headers/ApiVersion" }
-        Lobster-Request-Check: { $ref: "#/components/headers/RequestCheck" }
+        Honk-Request-Id: { $ref: "#/components/headers/RequestId" }
+        Honk-Api-Version: { $ref: "#/components/headers/ApiVersion" }
+        Honk-Request-Check: { $ref: "#/components/headers/RequestCheck" }
         Retry-After: { $ref: "#/components/headers/RetryAfter" }
       content:
         application/json:
@@ -510,9 +510,9 @@ components:
         been saved after the code internal, after a code that the client does not know, and without a
         readable code or an answer. After 409 saved_answer_unavailable, it is saved.
       headers:
-        Lobster-Request-Id: { $ref: "#/components/headers/RequestId" }
-        Lobster-Api-Version: { $ref: "#/components/headers/ApiVersion" }
-        Lobster-Request-Check: { $ref: "#/components/headers/RequestCheck" }
+        Honk-Request-Id: { $ref: "#/components/headers/RequestId" }
+        Honk-Api-Version: { $ref: "#/components/headers/ApiVersion" }
+        Honk-Request-Check: { $ref: "#/components/headers/RequestCheck" }
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
@@ -552,7 +552,7 @@ components:
             position: { type: integer, minimum: 1, description: The change or the line with the problem }
             detail:
               type: string
-              description: The message with values, only with the request header Lobster-Error-Values. Do not write it to a log.
+              description: The message with values, only with the request header Honk-Error-Values. Do not write it to a log.
     Id:
       description: >-
         The id of a record in a request, from 1 to 9223372036854775807, as a string or a number. 0 is not an id. The server
@@ -563,7 +563,7 @@ components:
     AnswerId:
       description: >-
         The id of a record in an answer, always a string. "0" means "no id", and it is never the id of a record. It is only in
-        inserted_ids of a repeated answer (with the header Lobster-Replayed), in the place of an id that the answer does not tell.
+        inserted_ids of a repeated answer (with the header Honk-Replayed), in the place of an id that the answer does not tell.
         The other ids keep their positions. An SDK MUST NOT give "0" to the program as an id. In refs, defaults, a dry run
         and the history, "0" is a wrong answer: an id that the answer does not tell is missing there.
       type: string
@@ -793,7 +793,7 @@ components:
     RenameField:
       description: >-
         Another name for a stored or a computed field. A server that has it says so with schema_changes in /v1/info. Not in
-        /v1/load. After the first rename in a file, older versions of LobsterDB cannot open it. A token with a role of the
+        /v1/load. After the first rename in a file, older versions of HonkDB cannot open it. A token with a role of the
         database gets 403 not_allowed. A request can have at most 100 renames.
       x-state: draft
       type: object
@@ -1013,7 +1013,7 @@ components:
         note:
           description: >-
             Only after purge or remove_history, also in a repeated answer. A text for a person with the next steps: run
-            lobster upgrade, make a new backup and check it, then delete all older copies. But keep a damaged file while newer data can
+            honk upgrade, make a new backup and check it, then delete all older copies. But keep a damaged file while newer data can
             be only in it.
           x-state: draft
           type: string
@@ -1037,7 +1037,7 @@ components:
           type: string
         older_versions:
           description: >-
-            Only for the first rename in the file, or the first removal of a computed field. Older versions of LobsterDB
+            Only for the first rename in the file, or the first removal of a computed field. Older versions of HonkDB
             cannot open the file afterwards.
           x-state: draft
           type: string
@@ -1295,7 +1295,7 @@ components:
       type: object
       required: [name, version, api, instance, token, idempotency, limits]
       properties:
-        name: { const: lobsterdb }
+        name: { const: honkdb }
         version: { type: string }
         commit:
           description: The commit of the source, only as information. Missing in an earlier server.
@@ -1320,7 +1320,7 @@ components:
           properties:
             seconds: { $ref: "#/components/schemas/Count" }
         request_check:
-          description: Missing in a server that ignores the header Lobster-Request-Check
+          description: Missing in a server that ignores the header Honk-Request-Check
           type: boolean
         load_create:
           description: The first line of a load can have create. Missing in a server that refuses it.

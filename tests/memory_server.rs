@@ -1,10 +1,10 @@
-//! Agent memory with a real server. As `server.rs`, these tests need `LOBSTER_BIN`.
+//! Agent memory with a real server. As `server.rs`, these tests need `HONK_BIN`.
 #![allow(clippy::expect_used, clippy::indexing_slicing, clippy::panic, clippy::unwrap_used)]
 
 mod common;
 
 use common::real::{RealServer, losing};
-use lobsterdb::{
+use honkdb::{
     Change, Client, Kind, NewNote, Options, Recall, Record, SavedNote, Vector, WriteOptions,
     WriteResult,
 };
@@ -33,7 +33,7 @@ fn start() -> (RealServer, String) {
 }
 
 #[test]
-#[ignore = "needs LOBSTER_BIN"]
+#[ignore = "needs HONK_BIN"]
 fn only_admin_makes_the_memory() {
     let server = RealServer::start("new");
     let (admin, writer) = (server.client("admin"), server.client("write"));
@@ -46,7 +46,7 @@ fn only_admin_makes_the_memory() {
 }
 
 #[test]
-#[ignore = "needs LOBSTER_BIN"]
+#[ignore = "needs HONK_BIN"]
 fn the_life_of_a_note() {
     let (server, token) = start();
     let db = Client::new(&server.url(), &token).unwrap();
@@ -80,7 +80,7 @@ fn the_life_of_a_note() {
 }
 
 #[test]
-#[ignore = "needs LOBSTER_BIN"]
+#[ignore = "needs HONK_BIN"]
 fn after_a_lost_answer_recall_shows_the_note() {
     let (server, token) = start();
     let proxy = losing(&server, "POST", "/v1/write");
@@ -94,7 +94,7 @@ fn after_a_lost_answer_recall_shows_the_note() {
 }
 
 #[test]
-#[ignore = "needs LOBSTER_BIN"]
+#[ignore = "needs HONK_BIN"]
 fn a_repeated_write_does_not_tell_its_notes() {
     let (server, token) = start();
     let proxy = losing(&server, "POST", "/v1/write");
@@ -107,7 +107,7 @@ fn a_repeated_write_does_not_tell_its_notes() {
 }
 
 #[test]
-#[ignore = "needs LOBSTER_BIN"]
+#[ignore = "needs HONK_BIN"]
 fn a_dry_run_does_not_tell_a_new_id() {
     let (server, token) = start();
     let db = Client::new(&server.url(), &token).unwrap();
@@ -118,7 +118,7 @@ fn a_dry_run_does_not_tell_a_new_id() {
 }
 
 #[test]
-#[ignore = "needs LOBSTER_BIN"]
+#[ignore = "needs HONK_BIN"]
 fn notes_of_others_come_only_when_the_program_asks() {
     let (server, token) = start();
     let db = Client::new(&server.url(), &token).unwrap();
@@ -144,7 +144,7 @@ fn notes_of_others_come_only_when_the_program_asks() {
 }
 
 #[test]
-#[ignore = "needs LOBSTER_BIN with links of notes"]
+#[ignore = "needs HONK_BIN with links of notes"]
 fn a_note_links_to_another_one() {
     let (server, token) = start();
     let db = Client::new(&server.url(), &token).unwrap();
@@ -158,7 +158,7 @@ fn a_note_links_to_another_one() {
 }
 
 #[test]
-#[ignore = "needs LOBSTER_BIN with vectors of notes"]
+#[ignore = "needs HONK_BIN with vectors of notes"]
 fn a_vector_finds_a_note() {
     let (server, token) = start();
     let db = Client::new(&server.url(), &token).unwrap();

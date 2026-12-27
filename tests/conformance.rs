@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use common::real::RealServer;
 use common::{Reply, Request, SAVED, Server, TOKEN};
-use lobsterdb::{
+use honkdb::{
     AddedField, Change, Client, Decimal, Error, ExpectedFile, FileHash, FilePlace, HistoryRequest,
     Kind, LoadOptions, NewFile, NewNote, Note, Param, Pattern, PatternResult, Query, QueryResult,
     Recall, Record, Renamed, Roles, SavedNote, Schema, SchemaField, SchemaHistory, SecondLink,
@@ -445,7 +445,7 @@ fn exact_change(json: &str) -> Change {
 }
 
 fn exact_record(members: &Members) -> Record {
-    let exact = |raw: &RawValue| Value::from(lobsterdb::Json::parse(raw.get()).unwrap());
+    let exact = |raw: &RawValue| Value::from(honkdb::Json::parse(raw.get()).unwrap());
     members.iter().map(|(name, raw)| (name.as_str(), exact(raw))).collect()
 }
 
@@ -739,7 +739,7 @@ fn send(db: &Client, case: &Json) -> Result<Json, Error> {
             }))
         }
         ("PUT", "/v1/file") => {
-            let file_name = decode(header(case, "Lobster-File-Name").unwrap());
+            let file_name = decode(header(case, "Honk-File-Name").unwrap());
             let mut file = NewFile::new(file_name, joined_parts(case));
             file.media_type = header(case, "Content-Type").map(str::to_owned);
             let expected = match expected {
@@ -747,7 +747,7 @@ fn send(db: &Client, case: &Json) -> Result<Json, Error> {
                 Some("null") => ExpectedFile::NoFile,
                 Some(part) => {
                     assert_eq!(part, "sha256", "{}: no call has this", name(case));
-                    ExpectedFile::Hash(header(case, "Lobster-File-Expected").unwrap().parse()?)
+                    ExpectedFile::Hash(header(case, "Honk-File-Expected").unwrap().parse()?)
                 }
             };
             db.upload_file_expecting(&place(), &file, &expected).map(shown_change)
@@ -1187,7 +1187,7 @@ fn problems(case: &Json, got: &Seen) -> Vec<String> {
                 let (_, name) = wanted.as_str().unwrap().split_once("UTF-8''").unwrap();
                 check(got.body["name"] == decode(name), "the name of the file");
             }
-            "lobster-file-sha256" => check(got.body["sha256"] == *wanted, "the hash of the file"),
+            "honk-file-sha256" => check(got.body["sha256"] == *wanted, "the hash of the file"),
             // The client refuses a file with another type.
             "content-type" => {
                 let kinds = ["application/octet-stream", "application/x-ndjson"];
@@ -1196,7 +1196,7 @@ fn problems(case: &Json, got: &Seen) -> Vec<String> {
             // This one is only for browsers.
             "content-security-policy" => {}
             // Without a key, no answer is a repeated one. `send` checks it.
-            "lobster-replayed" => check(wanted.is_null(), "header lobster-replayed"),
+            "honk-replayed" => check(wanted.is_null(), "header honk-replayed"),
             // The client waits for this time itself, when the call has enough of it.
             "retry-after" => check(got.status == 429, "header retry-after"),
             _ => panic!("{}: this file does not know the header {header}", name(case)),
@@ -1325,7 +1325,7 @@ macro_rules! files {
         const FILES: &[&str] = &[$(stringify!($name)),*];
 
         $(#[test]
-        #[ignore = "needs LOBSTER_BIN"]
+        #[ignore = "needs HONK_BIN"]
         fn $name() {
             check_file(stringify!($name));
         })*
@@ -1361,7 +1361,7 @@ fn the_copy_is_complete_and_unchanged() {
     }
     assert_eq!(found, names(), "SOURCE must have each file");
 
-    // LobsterDB gives the sums of its own folder too. The contract comes from another folder.
+    // HonkDB gives the sums of its own folder too. The contract comes from another folder.
     let mut found = BTreeSet::from(["SOURCE", "SHA256SUMS", "openapi.yaml"].map(str::to_owned));
     for line in read("SHA256SUMS").lines() {
         let (sum, name) = line.split_once("  ").unwrap();
@@ -1492,7 +1492,7 @@ fn check_request(case: &Json, token: &str, request: &Request) {
         let value = value.filter(|_| header != KEY);
         assert_eq!(request.header(header), value, "{name}");
     }
-    let expected = "Lobster-File-Expected";
+    let expected = "Honk-File-Expected";
     assert_eq!(request.header(expected), header(case, expected), "{name}");
 }
 

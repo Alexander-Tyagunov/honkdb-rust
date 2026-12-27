@@ -17,9 +17,9 @@ const MAX_LIST_ITEMS: usize = 10_000;
 /// A query with its limits.
 ///
 /// ```
-/// use lobsterdb::{Decimal, Query};
+/// use honkdb::{Decimal, Query};
 ///
-/// # fn main() -> Result<(), lobsterdb::Error> {
+/// # fn main() -> Result<(), honkdb::Error> {
 /// let least: Decimal = "9.90".parse()?;
 /// let query = Query::new("products | where price > $least").param("least", least);
 /// # Ok(())
@@ -35,7 +35,7 @@ pub struct Query {
 }
 
 impl Query {
-    /// Makes a query from a text in LobsterQuery. Never put a value from a user into the text.
+    /// Makes a query from a text in HonkQuery. Never put a value from a user into the text.
     pub fn new(text: impl Into<String>) -> Self {
         Query { text: text.into(), ..Self::default() }
     }
@@ -321,7 +321,7 @@ impl Change {
     /// "no file". So check for `None` first.
     ///
     /// ```
-    /// use lobsterdb::{Change, Record};
+    /// use honkdb::{Change, Record};
     ///
     /// let pay = Change::update("bills", 7, Record::from([("status", "paid".into())]))
     ///     .expected(Record::from([("status", "sent".into())]));
@@ -346,8 +346,8 @@ impl Change {
     /// [`ServerInfo::schema_changes`](crate::ServerInfo::schema_changes).
     ///
     /// ```no_run
-    /// # use lobsterdb::{Change, Client, Record, WriteOptions};
-    /// # fn add(db: &Client) -> Result<(), lobsterdb::Error> {
+    /// # use honkdb::{Change, Client, Record, WriteOptions};
+    /// # fn add(db: &Client) -> Result<(), honkdb::Error> {
     /// let country = Record::from([("name", "country".into()), ("type", "string".into())]);
     /// let add = Change::add_fields("bills", vec![country])
     ///     .fill(Record::from([("country", "DE".into())]));
@@ -390,7 +390,7 @@ impl Change {
     /// links, unique groups and saved rules of the database.
     ///
     /// **Everything outside the database keeps the old name**: programs, queries, imports and charts. They fail with the
-    /// code `unknown_name` afterwards. After the first rename, older versions of LobsterDB cannot open the file. So do a
+    /// code `unknown_name` afterwards. After the first rename, older versions of HonkDB cannot open the file. So do a
     /// dry run first, and show a person [`DryRunResult::outside`](crate::DryRunResult::outside) and
     /// [`DryRunResult::older_versions`](crate::DryRunResult::older_versions).
     ///
@@ -401,8 +401,8 @@ impl Change {
     /// [`ServerInfo::schema_changes`](crate::ServerInfo::schema_changes).
     ///
     /// ```no_run
-    /// # use lobsterdb::{Change, Client, WriteOptions};
-    /// # fn rename(db: &Client) -> Result<(), lobsterdb::Error> {
+    /// # use honkdb::{Change, Client, WriteOptions};
+    /// # fn rename(db: &Client) -> Result<(), honkdb::Error> {
     /// let rename = [Change::rename_field("customers", "phone", "mobile")];
     /// let plan = db.dry_run(&rename, &WriteOptions::new())?;
     /// for text in plan.outside.iter().chain(&plan.older_versions) {

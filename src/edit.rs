@@ -44,8 +44,8 @@ impl Client {
     /// function, which the client cannot stop.
     ///
     /// ```no_run
-    /// # use lobsterdb::{Client, Record, WriteOptions};
-    /// # fn pay(db: &Client) -> Result<(), lobsterdb::Error> {
+    /// # use honkdb::{Client, Record, WriteOptions};
+    /// # fn pay(db: &Client) -> Result<(), honkdb::Error> {
     /// db.edit("bills", 7, &["status", "total"], &WriteOptions::new(), |_| {
     ///     Record::from([("status", "paid".into())])
     /// })?;
@@ -78,7 +78,7 @@ impl Client {
     /// written, and the function does not run again, whatever the error is.
     ///
     /// ```no_run
-    /// # use lobsterdb::{Client, Record, Value, WriteOptions};
+    /// # use honkdb::{Client, Record, Value, WriteOptions};
     /// # fn sell(db: &Client) -> Result<(), Box<dyn std::error::Error>> {
     /// db.try_edit("products", 1, &["stock"], &WriteOptions::new(), |product| {
     ///     let stock = product.get("stock").and_then(Value::as_int).unwrap_or(0);

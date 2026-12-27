@@ -1,23 +1,23 @@
-# LobsterDB for Rust
+# HonkDB for Rust
 
-A client for a [LobsterDB](https://github.com/Alexander-Tyagunov/LobsterDB) server. It has blocking calls and
+A client for a [HonkDB](https://github.com/Alexander-Tyagunov/HonkDB) server. It has blocking calls and
 needs no async runtime.
 
 There is no release yet, and the names can change until then. The crate is not on crates.io.
 
-This crate talks to a server over HTTP. The crate `lobster-core` is another thing: it opens the file of a
+This crate talks to a server over HTTP. The crate `honk-core` is another thing: it opens the file of a
 database itself, in your own process. Use this crate when several programs or computers share the data.
 
 ## Example
 
-Make a token with the role `read`. Put it into the variable `LOBSTER_TOKEN` from your secret store, and the
-address of the server into `LOBSTER_URL`. The client itself does not read variables.
+Make a token with the role `read`. Put it into the variable `HONK_TOKEN` from your secret store, and the
+address of the server into `HONK_URL`. The client itself does not read variables.
 
 ```rust
-use lobsterdb::{Client, Decimal, Query};
+use honkdb::{Client, Decimal, Query};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let db = Client::new(&std::env::var("LOBSTER_URL")?, &std::env::var("LOBSTER_TOKEN")?)?;
+    let db = Client::new(&std::env::var("HONK_URL")?, &std::env::var("HONK_TOKEN")?)?;
     let least: Decimal = "5.00".parse()?;
     let text = "products | where price > $least | sort -price | select name, price";
     let result = db.query(&Query::new(text).param("least", least))?;
@@ -47,12 +47,12 @@ and uses it when the server supports it.
 
 ## Tests
 
-`scripts/check.sh` runs all checks. It needs Rust 1.88 or later and the path of the program `lobster`. It loads
+`scripts/check.sh` runs all checks. It needs Rust 1.88 or later and the path of the program `honk`. It loads
 nothing from the network, so get the crates first:
 
 ```bash
 cargo fetch --locked
-scripts/check.sh ../LobsterDB/target/release/lobster
+scripts/check.sh ../HonkDB/target/release/honk
 ```
 
 ## License

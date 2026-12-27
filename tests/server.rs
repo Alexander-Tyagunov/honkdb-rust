@@ -1,4 +1,4 @@
-//! Tests with a real server. They need the path of the program `lobster` in `LOBSTER_BIN`, and make their
+//! Tests with a real server. They need the path of the program `honk` in `HONK_BIN`, and make their
 //! own databases in the temporary folder. `scripts/check.sh` runs them.
 #![allow(clippy::expect_used, clippy::indexing_slicing, clippy::panic, clippy::unwrap_used)]
 
@@ -10,7 +10,7 @@ use std::thread;
 use std::time::Duration;
 
 use common::real::RealServer;
-use lobsterdb::{
+use honkdb::{
     Appointment, Change, Client, Date, Decimal, FilePlace, HistoryRequest, Json, Kind, NewFile,
     Param, Query, Record, Timestamp, Value, WriteOptions,
 };
@@ -59,7 +59,7 @@ fn shown(value: &Value) -> String {
 }
 
 #[test]
-#[ignore = "needs LOBSTER_BIN"]
+#[ignore = "needs HONK_BIN"]
 fn all_calls_work() {
     let mut server = RealServer::start("new");
     let db = server.client("admin");
@@ -104,7 +104,7 @@ fn all_calls_work() {
             .param("list", vec![i64::MAX, 1]);
     assert_eq!(db.query(&query).unwrap().rows, [[Value::Int(1)]]);
 
-    let content = b"lobster\0".repeat(1 << 17);
+    let content = b"honkdb\0\0".repeat(1 << 17);
     let place = FilePlace::new("products", 1, "manual");
     let upload = NewFile::new("a & b é.txt", content.clone());
     assert!(db.upload_file(&place, &upload).unwrap().is_some());
@@ -147,18 +147,18 @@ fn all_calls_work() {
     assert!(!format!("{error:?}").contains(MARK));
     let delete = [Change::delete("products", 2)];
     assert_eq!(server.client("read").write(&delete, &none).unwrap_err().kind(), Kind::Auth);
-    let stranger = Client::new(&server.url(), "lob_not_a_token").unwrap();
+    let stranger = Client::new(&server.url(), "hnk_not_a_token").unwrap();
     assert_eq!(stranger.describe().unwrap_err().kind(), Kind::Auth);
 
     server.stop();
     let error = db.write(&delete, &none).unwrap_err();
     assert_eq!(error.kind(), Kind::Connection);
     let log = server.log();
-    assert!(!log.contains(MARK) && !log.contains("lob_"));
+    assert!(!log.contains(MARK) && !log.contains("hnk_"));
 }
 
 #[test]
-#[ignore = "needs LOBSTER_BIN"]
+#[ignore = "needs HONK_BIN"]
 fn a_value_cannot_change_a_query() {
     let server = RealServer::start("new");
     let db = server.client("admin");
@@ -213,7 +213,7 @@ fn a_value_cannot_change_a_query() {
 }
 
 #[test]
-#[ignore = "needs LOBSTER_BIN"]
+#[ignore = "needs HONK_BIN"]
 fn a_json_number_keeps_each_digit() {
     let server = RealServer::start("new");
     let db = server.client("admin");
@@ -230,7 +230,7 @@ fn a_json_number_keeps_each_digit() {
 }
 
 #[test]
-#[ignore = "needs LOBSTER_BIN"]
+#[ignore = "needs HONK_BIN"]
 fn many_threads_can_use_one_client() {
     let server = RealServer::start("new");
     let db = server.client("write");
@@ -251,7 +251,7 @@ fn many_threads_can_use_one_client() {
 }
 
 #[test]
-#[ignore = "needs LOBSTER_BIN"]
+#[ignore = "needs HONK_BIN"]
 fn the_examples_work() {
     let server = RealServer::start("demo");
     let token = server.token("admin");
@@ -262,8 +262,8 @@ fn the_examples_work() {
         let output = Command::new(folder.join(name))
             .current_dir(&server.folder)
             .env_clear()
-            .env("LOBSTER_URL", server.url())
-            .env("LOBSTER_TOKEN", &token)
+            .env("HONK_URL", server.url())
+            .env("HONK_TOKEN", &token)
             .output()
             .unwrap();
         assert!(output.status.success(), "{name}: {}", String::from_utf8_lossy(&output.stderr));

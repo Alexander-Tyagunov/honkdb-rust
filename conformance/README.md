@@ -1,25 +1,25 @@
 # Conformance tests of the HTTP API
 
 These files have requests, and the answers that [the contract](../../docs/api/README.md) wants. A test in
-Rust, `crates/lobster-cli/tests/conformance.rs`, starts a real `lobster serve` for each file and checks all
+Rust, `crates/honk-cli/tests/conformance.rs`, starts a real `honk serve` for each file and checks all
 cases. The tests of an SDK can read the same files.
 
 ```bash
-cargo test -p lobster-cli --test conformance
+cargo test -p honk-cli --test conformance
 ```
 
 ## A copy for an SDK
 
 The repository of an SDK keeps a copy of this folder, and does not load it from the network in its tests.
 
-- [VERSION](VERSION) has two numbers. The first is the version of the API, as in `Lobster-Api-Version` and `openapi.yaml`. The second
+- [VERSION](VERSION) has two numbers. The first is the version of the API, as in `Honk-Api-Version` and `openapi.yaml`. The second
   grows with each change of a file here.
 - [SHA256SUMS](SHA256SUMS) has the SHA-256 of each other file.
 
-To take a version, select a commit of LobsterDB and use its complete hash. A branch can change:
+To take a version, select a commit of HonkDB and use its complete hash. A branch can change:
 
 ```bash
-git -C ../LobsterDB archive COMMIT tests/conformance | tar -x
+git -C ../HonkDB archive COMMIT tests/conformance | tar -x
 ```
 
 1. Replace the complete old folder, so that no removed file stays.
@@ -42,13 +42,13 @@ cd tests/conformance && shasum -a 256 README.md VERSION *.*json > SHA256SUMS
 
 ## The list of the parts
 
-[parts.ndjson](parts.ndjson) says which part of LobsterDB has which feature. Each line is one JSON object:
+[parts.ndjson](parts.ndjson) says which part of HonkDB has which feature. Each line is one JSON object:
 
 | `kind` | `name` | The other members |
 | --- | --- | --- |
 | `operation` | an `op` of `/v1/write` | `desktop`, `web`: the server of the web app permits it, `mcp`, `sdk` |
 | `address` | a path of the server | `sdk` |
-| `word` | a stage, a function or an operator of LobsterQuery | `desktop`, `web`: the editor suggests it. `mcp`: the help of the tool `query` has it |
+| `word` | a stage, a function or an operator of HonkQuery | `desktop`, `web`: the editor suggests it. `mcp`: the help of the tool `query` has it |
 | `answer` | `/v1/info` or `/v1/schema` | `members`: the path of each member of the answer |
 
 A part has one of these states:
@@ -58,7 +58,7 @@ A part has one of these states:
 - `no: REASON`: it does not have the feature on purpose.
 - `later: REASON`: the feature is missing. A release has no such line without the approval of the owner.
 
-`crates/lobster-cli/src/serve/tests/parts.rs` compares the list with the code. An operation, an address, a word or a member
+`crates/honk-cli/src/serve/tests/parts.rs` compares the list with the code. An operation, an address, a word or a member
 without a line stops the tests, and also a `yes` that the code does not have. Write the line in the commit that adds the feature.
 
 The tests here cannot see an SDK. In its own tests, an SDK has a table with its function for each operation and address. The names in
@@ -68,10 +68,10 @@ A published frame refuses an answer with an unknown member. Change the frames be
 
 ## Before the cases
 
-[setup.json](setup.json) is the start of each file: `options` for `lobster serve`, the `changes` that a token
+[setup.json](setup.json) is the start of each file: `options` for `honk serve`, the `changes` that a token
 with the role `admin` writes, and `tokens` with their roles. A file can add its own `options`. A file with
 `other` needs a second server: its database gets these changes too, and **each case must give the same answer
-on both**. That shows that hidden data changes nothing. Do not compare `Date`, `Lobster-Request-Id` and the `version` of
+on both**. That shows that hidden data changes nothing. Do not compare `Date`, `Honk-Request-Id` and the `version` of
 `/v1/schema`: for a token with a role of the database, each server has another version.
 
 The server needs `--memory 512` or more, or a computer or container with 732 MiB. With less, its largest request is smaller, and the
@@ -101,7 +101,7 @@ The cases of a file run in their order on one database.
 | `lacks` | members that must be missing, for example `stats.plan` |
 | `headers` | a value, `$text` for each value, or `null` when the header must be missing |
 | `text` | the complete body when it is not JSON |
-| `same_as` | the name of an earlier case with the same status, headers and body, apart from `Date`, `Lobster-Request-Id` and the id that the client sent |
+| `same_as` | the name of an earlier case with the same status, headers and body, apart from `Date`, `Honk-Request-Id` and the id that the client sent |
 
 In `json` and `has`, `"$count"` is each JSON number without a fraction from 0, `"$text"` is each string that is
 not empty, and `"$any"` is each value.

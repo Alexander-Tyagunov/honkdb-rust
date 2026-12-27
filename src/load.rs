@@ -48,7 +48,7 @@ impl LoadOptions {
     /// the load fails when the collection is there already.
     ///
     /// ```
-    /// use lobsterdb::{Change, LoadOptions, Record, Value};
+    /// use honkdb::{Change, LoadOptions, Record, Value};
     ///
     /// let name = Record::from([("name", "name".into()), ("type", "string".into())]);
     /// let people = Change::operation(

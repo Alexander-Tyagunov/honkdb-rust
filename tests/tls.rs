@@ -10,7 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use common::{EMPTY_QUERY, Reply, Server, TOKEN};
-use lobsterdb::{Change, Client, Kind, Options, Query, WriteOptions};
+use honkdb::{Change, Client, Kind, Options, Query, WriteOptions};
 use rcgen::{
     BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
     KeyUsagePurpose, date_time_ymd,

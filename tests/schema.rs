@@ -6,7 +6,7 @@ mod common;
 use std::time::Duration;
 
 use common::{CHECK, Reply, SAVED, Server};
-use lobsterdb::{
+use honkdb::{
     Change, DryRunResult, Error, Kind, Record, Roles, ServerInfo, Value, WriteOptions, WriteResult,
 };
 use serde_json::{Value as Json, json};
@@ -333,7 +333,7 @@ fn info(answer: &str) -> Result<ServerInfo, Error> {
 
 #[test]
 fn a_server_tells_what_it_can_do() {
-    let answer = r#"{"name":"lobsterdb","version":"0.2.0","api":"1","schema_changes":["add_fields","later"],"idempotency":{"seconds":3600},"limits":{"new":1}}"#;
+    let answer = r#"{"name":"honkdb","version":"0.2.0","api":"1","schema_changes":["add_fields","later"],"idempotency":{"seconds":3600},"limits":{"new":1}}"#;
     let server = Server::with_json(answer);
     let db = server.client();
     for _ in 0..2 {

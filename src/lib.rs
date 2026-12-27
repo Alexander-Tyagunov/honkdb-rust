@@ -1,10 +1,10 @@
-//! The client for a LobsterDB server.
+//! The client for a HonkDB server.
 //!
 //! ```no_run
-//! use lobsterdb::{Client, Query};
+//! use honkdb::{Client, Query};
 //!
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
-//! let db = Client::new("https://db.example.com", &std::env::var("LOBSTER_TOKEN")?)?;
+//! let db = Client::new("https://db.example.com", &std::env::var("HONK_TOKEN")?)?;
 //! let result = db.query(&Query::new("orders | sort -total | take 10"))?;
 //! println!("{} orders", result.rows.len());
 //! # Ok(())
@@ -22,7 +22,7 @@
 //!
 //! Each type with data shows only a summary with `{:?}`, so a log cannot show the data by accident.
 //!
-//! This crate talks to a server. The crate `lobster-core` is another thing: it opens the file of a database
+//! This crate talks to a server. The crate `honk-core` is another thing: it opens the file of a database
 //! itself, in your own process.
 
 // A test can stop at the first surprise.
@@ -33,7 +33,7 @@
 
 // The tests in the crate use the same small server as those outside, which know the crate by its name.
 #[cfg(test)]
-extern crate self as lobsterdb;
+extern crate self as honkdb;
 #[cfg(test)]
 #[path = "../tests/common/mod.rs"]
 mod common;

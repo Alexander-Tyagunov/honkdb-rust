@@ -28,7 +28,7 @@ const MAX_FILE: usize = 25 << 20;
 const MAX_STATUS: usize = 1 << 10;
 const TEXT: &str = "text/plain";
 const BYTES: &str = "application/octet-stream";
-const FILE_HASH: &str = "lobster-file-sha256";
+const FILE_HASH: &str = "honk-file-sha256";
 
 /// Talks to one server.
 ///
@@ -194,8 +194,8 @@ impl Client {
     /// The engine calls this part a draft.
     ///
     /// ```no_run
-    /// # use lobsterdb::{Change, Client, LoadOptions, Record, Value};
-    /// # fn load(db: &Client) -> Result<(), lobsterdb::Error> {
+    /// # use honkdb::{Change, Client, LoadOptions, Record, Value};
+    /// # fn load(db: &Client) -> Result<(), honkdb::Error> {
     /// let ada = Record::from([("name", "Ada".into())]);
     /// let bo = Record::from([("name", "Bo".into()), ("boss", Value::label("ada"))]);
     /// let changes = [Change::insert("people", ada).label("ada"), Change::insert("people", bo)];
@@ -245,8 +245,8 @@ impl Client {
     /// part a draft. [`ServerInfo::memory`] tells if a server has it, and an older server refuses the call.
     ///
     /// ```no_run
-    /// # use lobsterdb::{Client, NewNote, WriteOptions};
-    /// # fn note(db: &Client) -> Result<(), lobsterdb::Error> {
+    /// # use honkdb::{Client, NewNote, WriteOptions};
+    /// # fn note(db: &Client) -> Result<(), honkdb::Error> {
     /// let note = NewNote::new("delivery days", "The supplier delivers on Tuesday.");
     /// db.remember(&note, &WriteOptions::new())?;
     /// # Ok(())
@@ -275,7 +275,7 @@ impl Client {
     /// [`Client::recall`]. For another version, the error is [`Kind::RecordChanged`]. A version below 1 is not sent.
     ///
     /// The text stays in the history and in backups. Only the owner of the database can remove it from the history,
-    /// with `lobster purge`, which does not change backups.
+    /// with `honk purge`, which does not change backups.
     ///
     /// It is sent as [`Client::write`] is. When its answer was lost and you call it again, the code `record_not_found`
     /// can mean that the first call worked.
@@ -318,8 +318,8 @@ impl Client {
     /// The engine calls this part a draft. An older server refuses the call.
     ///
     /// ```no_run
-    /// # use lobsterdb::{Client, ExpectedFile, FilePlace, NewFile};
-    /// # fn replace(db: &Client) -> Result<(), lobsterdb::Error> {
+    /// # use honkdb::{Client, ExpectedFile, FilePlace, NewFile};
+    /// # fn replace(db: &Client) -> Result<(), honkdb::Error> {
     /// let place = FilePlace::new("bills", 7, "scan");
     /// if let Some(hash) = db.download_file(&place)?.sha256 {
     ///     let scan = NewFile::new("scan.txt", "new");
@@ -527,9 +527,9 @@ mod tests {
                 head.push(byte[0]);
             }
             let head = String::from_utf8(head).unwrap();
-            let check = head.lines().find(|line| line.starts_with("Lobster-Request-Check: "));
+            let check = head.lines().find(|line| line.starts_with("Honk-Request-Check: "));
             let answer = format!(
-                "HTTP/1.1 200 OK\r\n{}\r\nLobster-Api-Version: 1\r\nContent-Type: {kind}\r\n\
+                "HTTP/1.1 200 OK\r\n{}\r\nHonk-Api-Version: 1\r\nContent-Type: {kind}\r\n\
                  Content-Length: {}\r\n\r\n{body}",
                 check.unwrap(),
                 body.len()

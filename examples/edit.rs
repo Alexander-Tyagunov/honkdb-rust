@@ -1,9 +1,9 @@
 //! Adds 1 to the quantity of item 2. Use it with the demo shop.
 
-use lobsterdb::{Client, Kind, Record, Value, WriteOptions};
+use honkdb::{Client, Kind, Record, Value, WriteOptions};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let db = Client::new(&std::env::var("LOBSTER_URL")?, &std::env::var("LOBSTER_TOKEN")?)?;
+    let db = Client::new(&std::env::var("HONK_URL")?, &std::env::var("HONK_TOKEN")?)?;
     let options = WriteOptions::new().reason("one more");
     let result = db.edit("items", 2, &["quantity"], &options, |item| {
         // This can run up to 5 times, so it only calculates.

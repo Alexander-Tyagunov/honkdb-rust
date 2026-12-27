@@ -1,10 +1,10 @@
 #!/bin/sh
-# Runs all checks: scripts/check.sh PATH_OF_LOBSTER
+# Runs all checks: scripts/check.sh PATH_OF_HONK
 # It installs and loads nothing. Get the crates one time with "cargo fetch --locked".
 set -eu
 
 if [ $# -ne 1 ] || [ ! -f "$1" ] || [ ! -x "$1" ]; then
-    echo "usage: scripts/check.sh PATH_OF_LOBSTER" >&2
+    echo "usage: scripts/check.sh PATH_OF_HONK" >&2
     exit 2
 fi
 bin=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
@@ -13,14 +13,14 @@ cd "$(dirname "$0")/.."
 # Only these variables come from outside, so no token, proxy or option of the caller changes a test.
 clean() {
     env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" \
-        CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}" RUSTDOCFLAGS="-D warnings" LOBSTER_BIN="$bin" "$@"
+        CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}" RUSTDOCFLAGS="-D warnings" HONK_BIN="$bin" "$@"
 }
 
 echo "== secrets and private paths"
-patterns='lob_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[A-Z0-9]{16}|BEGIN [A-Z ]*PRIVATE KEY|/Users/|/home/'
+patterns='hnk_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[A-Z0-9]{16}|BEGIN [A-Z ]*PRIVATE KEY|/Users/|/home/'
 # The shared cases have this wrong token as an example. It is allowed only as a whole and only in this file.
 example_file=conformance/tokens.json
-example=lob_0000000000000000000000000000000000000000000
+example=hnk_0000000000000000000000000000000000000000000
 
 # Reads lines and shows each one that matches, but not because of the example. With "example", all lines are
 # from the file of the example. With "patch", the lines are those of "git log -p", which name their file.

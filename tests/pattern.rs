@@ -4,7 +4,7 @@
 mod common;
 
 use common::{Reply, Server};
-use lobsterdb::{Error, Kind, Pattern, PatternResult};
+use honkdb::{Error, Kind, Pattern, PatternResult};
 
 const PART: &str = r#"{"start":0,"end":3,"level":0,"text":"private words"}"#;
 const COLUMN: &str = r#"{"fits":1,"breaks":2,"empty":3,"examples":[{"id":"7","value":"private","cut":true,"fits":false,"stops_at":900}],"condition":"private matches"}"#;

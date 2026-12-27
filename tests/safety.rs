@@ -13,7 +13,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use common::{CHECK, EMPTY_QUERY, Random, Reply, Request, SAVED, Server, TOKEN};
-use lobsterdb::{
+use honkdb::{
     Change, Client, Error, FilePlace, HistoryRequest, Kind, NewFile, Options, Query, Record, Value,
     WriteOptions,
 };
@@ -247,10 +247,7 @@ fn an_answer_without_the_right_check_is_not_used() {
                 assert_eq!((error.status(), error.request_id()), (None, None));
                 assert_eq!((error.server_message(), error.server_hint()), (None, None));
                 let text = error.to_string();
-                assert!(
-                    text.contains(CHECK) && text.contains("LobsterDB 0.2.0 or later"),
-                    "{text}"
-                );
+                assert!(text.contains(CHECK) && text.contains("HonkDB 0.2.0 or later"), "{text}");
                 check_text(&error);
             }
         }
@@ -383,7 +380,7 @@ fn an_answer_too_many_is_not_given_to_the_next_call() {
 #[test]
 fn an_answer_with_the_id_of_an_earlier_one_is_refused() {
     let server = Server::start(|request| {
-        good(request).without("Lobster-Request-Id").with("Lobster-Request-Id", &"a".repeat(32))
+        good(request).without("Honk-Request-Id").with("Honk-Request-Id", &"a".repeat(32))
     });
     let db = server.client();
     write(&db).unwrap();
@@ -411,9 +408,9 @@ fn a_redirect_is_not_followed() {
 #[test]
 fn an_answer_that_does_not_come_from_the_api_is_refused() {
     let changes: [fn(Reply) -> Reply; 6] = [
-        |reply| reply.without("Lobster-Api-Version"),
-        |reply| reply.without("Lobster-Api-Version").with("Lobster-Api-Version", "2"),
-        |reply| reply.with("Lobster-Api-Version", "1"),
+        |reply| reply.without("Honk-Api-Version"),
+        |reply| reply.without("Honk-Api-Version").with("Honk-Api-Version", "2"),
+        |reply| reply.with("Honk-Api-Version", "1"),
         |reply| reply.without("Content-Type"),
         |reply| reply.without("Content-Type").with("Content-Type", "text/html"),
         |reply| reply.with("Content-Encoding", "gzip"),
@@ -629,7 +626,7 @@ fn no_summary_shows_data() {
 #[test]
 #[ignore = "only for proxy_variables_have_no_effect"]
 fn call_with_proxy_variables() {
-    if let Ok(url) = std::env::var("LOBSTER_TEST_URL") {
+    if let Ok(url) = std::env::var("HONK_TEST_URL") {
         query(&Client::new(&url, TOKEN).unwrap()).unwrap();
     }
 }
@@ -644,7 +641,7 @@ fn proxy_variables_have_no_effect() {
         .args(["--ignored", "--exact", "call_with_proxy_variables"])
         .env_clear()
         .envs(names.map(|name| (name, proxy.url())))
-        .env("LOBSTER_TEST_URL", server.url())
+        .env("HONK_TEST_URL", server.url())
         .output()
         .unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));

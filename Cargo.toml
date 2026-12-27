@@ -1,11 +1,11 @@
 [package]
-name = "lobsterdb"
+name = "honkdb"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
-description = "The client for a LobsterDB server"
+description = "The client for a HonkDB server"
 license = "Apache-2.0"
-repository = "https://github.com/Alexander-Tyagunov/lobsterdb-rust"
+repository = "https://github.com/Alexander-Tyagunov/honkdb-rust"
 publish = false
 exclude = ["/conformance", "/scripts", "/tests/conformance.rs"]
 

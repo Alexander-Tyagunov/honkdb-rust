@@ -1,4 +1,4 @@
-//! Starts the program `lobster`, whose path is in `LOBSTER_BIN`, with its own database in the temporary folder.
+//! Starts the program `honk`, whose path is in `HONK_BIN`, with its own database in the temporary folder.
 
 use std::fs::{self, File};
 use std::io::{Read, Write};
@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use lobsterdb::Client;
+use honkdb::Client;
 
 use super::{Reply, Request, Server};
 
@@ -33,13 +33,13 @@ impl RealServer {
     /// `add` gives the server more options. It gets the folder of the database.
     pub fn start_with(command: &str, add: impl FnOnce(&mut Command, &Path)) -> Self {
         static COUNT: AtomicUsize = AtomicUsize::new(0);
-        let bin = PathBuf::from(std::env::var_os("LOBSTER_BIN").expect("LOBSTER_BIN is not set"));
+        let bin = PathBuf::from(std::env::var_os("HONK_BIN").expect("HONK_BIN is not set"));
         let count = COUNT.fetch_add(1, Ordering::Relaxed);
-        let folder = format!("lobsterdb-rust-{}-{count}", std::process::id());
+        let folder = format!("honkdb-rust-{}-{count}", std::process::id());
         let folder = std::env::temp_dir().join(folder);
         // This fails when the folder exists, so no other data is in danger.
         fs::create_dir(&folder).unwrap();
-        let database = folder.join("test.lobster");
+        let database = folder.join("test.honk");
         run(&bin, &[command], &database, &[]);
         let log = File::create(folder.join("log")).unwrap();
         let mut more = Command::new(&bin);
@@ -103,9 +103,9 @@ impl RealServer {
     }
 
     pub fn named_token(&self, name: &str, role: &str) -> String {
-        let database = self.folder.join("test.lobster");
+        let database = self.folder.join("test.honk");
         let text = run(&self.bin, &["token", "add"], &database, &[name, "--role", role]);
-        text.split_whitespace().find(|word| word.starts_with("lob_")).unwrap().to_owned()
+        text.split_whitespace().find(|word| word.starts_with("hnk_")).unwrap().to_owned()
     }
 
     pub fn client(&self, role: &str) -> Client {

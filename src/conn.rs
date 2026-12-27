@@ -137,7 +137,7 @@ impl Connector {
         let (host, running) = (self.address.host.clone(), Arc::clone(&self.lookups));
         let (sender, receiver) = mpsc::sync_channel(1);
         thread::Builder::new()
-            .name("lobsterdb-lookup".to_owned())
+            .name("honkdb-lookup".to_owned())
             .spawn(move || {
                 let found = (host.as_str(), port).to_socket_addrs().map(Iterator::collect);
                 drop(running);

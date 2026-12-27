@@ -2,17 +2,17 @@
 
 ## Server
 
-The client uses version 1 of the HTTP API of LobsterDB.
+The client uses version 1 of the HTTP API of HonkDB.
 
-The client needs LobsterDB 0.2.0 or later, which is not released yet. The server must return the header
-`Lobster-Request-Check`. Some test builds with the number 0.1.0 also send the header. So the client does not compare
+The client needs HonkDB 0.2.0 or later, which is not released yet. The server must return the header
+`Honk-Request-Check`. Some test builds with the number 0.1.0 also send the header. So the client does not compare
 versions: it checks the header of each answer.
 
 Without the right header, each call fails with the code `request_check_failed`, and a write has an unknown outcome.
 An old server is not the only possible cause: a proxy can remove the header or mix up answers. No option turns the
 check off.
 
-The last complete run of the tests was with this version of LobsterDB:
+The last complete run of the tests was with this version of HonkDB:
 
 | | |
 | --- | --- |
@@ -86,11 +86,11 @@ is unknown. An older server gives `not_allowed` in its place after a lost answer
 first write and again after 10 minutes. Another server gets each write without a key and only one time.
 
 The API at the commit above permits a second try of a write with a key, also when the answer has no right
-`Lobster-Request-Check`: on a new connection, with the same key and the same bytes, with a new check value, and before
+`Honk-Request-Check`: on a new connection, with the same key and the same bytes, with a new check value, and before
 the time of the key ends. The client does it in this way, and only in the first half of that time. It reports an unknown
 outcome when no try gets a good answer or the answer that the write is saved. A write without a key gets no second try.
 
-LobsterDB 0.1.0 cannot open a database after the first write with a key.
+HonkDB 0.1.0 cannot open a database after the first write with a key.
 
 ### Numbers in a `json` value
 
@@ -109,7 +109,7 @@ exactly.
 
 - In `inserted_ids` of a write, `"0"` means "no id", and `WriteResult::inserted_ids` has `None` for it. The other ids
   keep their places. The server uses it only when it repeats the answer to a write with an `Idempotency-Key`. The
-  answer then has the header `Lobster-Replayed: yes`, and `WriteResult::replayed` is true. Without this header, or with
+  answer then has the header `Honk-Replayed: yes`, and `WriteResult::replayed` is true. Without this header, or with
   it twice, `"0"` is wrong here too.
 - In each other place of an answer, `"0"` is not an id, and the answer is wrong. This is also so for a link.
 - An id in an answer has no zero in front, so an answer with `"01"` is wrong.
@@ -151,17 +151,17 @@ these two crates.
 
 ## Tested
 
-On 2026-12-26, all tests passed on Linux with an x86-64 processor, with Rust 1.97.0 and the version of LobsterDB in the
+On 2026-12-26, all tests passed on Linux with an x86-64 processor, with Rust 1.97.0 and the version of HonkDB in the
 first table. This included the tests with a real server, the shared cases that this client can run, and the examples.
 The version before [agent memory](#agent-memory), which has [other names](#other-names), also passed `scripts/check.sh`
-on macOS with an ARM processor and Rust 1.88.0, with LobsterDB at the commit
+on macOS with an ARM processor and Rust 1.88.0, with HonkDB at the commit
 `f64fd026909e30c5711dd6b1e92c1af4191413b7594e523552e15187ab6cf766`.
 
 Not tested:
 
 - [New fields and hashes of files](#new-fields-and-hashes-of-files) with an older server. The tests use an imitation
 - [Agent memory](#agent-memory) on macOS
-- A released LobsterDB 0.2.0
+- A released HonkDB 0.2.0
 - Rust 1.85
 - Windows
 

@@ -15,9 +15,9 @@ use crate::value::{Record, Value};
 /// The server checks the lengths and the content of the texts. The engine calls this part a draft.
 ///
 /// ```
-/// use lobsterdb::{Date, NewNote};
+/// use honkdb::{Date, NewNote};
 ///
-/// # fn main() -> Result<(), lobsterdb::Error> {
+/// # fn main() -> Result<(), honkdb::Error> {
 /// let note = NewNote::new("delivery days", "The supplier delivers on Tuesday.")
 ///     .source("call with the supplier")
 ///     .until(Date::new(2027, 6, 30)?);
@@ -113,7 +113,7 @@ impl fmt::Debug for NewNote {
 /// **A vector is as private as its text**, because it can tell something about it. No answer has a vector.
 ///
 /// ```
-/// use lobsterdb::{NewNote, Recall, Vector};
+/// use honkdb::{NewNote, Recall, Vector};
 ///
 /// let note = NewNote::new("delivery days", "The supplier delivers on Tuesday.")
 ///     .vector(Vector::new("my-model", [0.12, -0.5]));

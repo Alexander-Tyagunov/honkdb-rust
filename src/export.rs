@@ -18,8 +18,8 @@ use crate::value::Value;
 /// name after the loop.
 ///
 /// ```no_run
-/// # use lobsterdb::{Client, Query};
-/// # fn export(db: &Client) -> Result<(), lobsterdb::Error> {
+/// # use honkdb::{Client, Query};
+/// # fn export(db: &Client) -> Result<(), honkdb::Error> {
 /// let mut count = 0;
 /// for row in db.export(&Query::new("orders | sort id"))? {
 ///     let row = row?;
