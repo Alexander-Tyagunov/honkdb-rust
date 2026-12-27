@@ -255,9 +255,10 @@ fn many_threads_can_use_one_client() {
 fn the_examples_work() {
     let server = RealServer::start("demo");
     let token = server.token("admin");
-    // Cargo builds the examples before the tests, in the folder beside that of this program.
+    // Cargo builds the examples before the tests. How far their folder is from this program depends on its version.
     let program = std::env::current_exe().unwrap();
-    let folder = program.parent().unwrap().parent().unwrap().join("examples");
+    let mut folders = program.ancestors().map(|folder| folder.join("examples"));
+    let folder = folders.find(|folder| folder.join("query").is_file()).unwrap();
     let run = |name: &str| {
         let output = Command::new(folder.join(name))
             .current_dir(&server.folder)

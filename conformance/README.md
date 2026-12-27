@@ -66,6 +66,15 @@ the table must be the ones with `"sdk": "yes"`. Thus a new copy of this folder s
 
 A published frame refuses an answer with an unknown member. Change the frames before you add one, and release both together.
 
+## The language
+
+[language.json](language.json) has queries in HonkQuery. **The same query gives the same columns, types, rows and place of an error on each path.**
+More tests run its cases: `remote.rs` with `honk query` on a file and over `ssh://`, `mcp.rs` with the tool `query`, `web/tests/language.rs` with the web
+app, and `tests/language.rs` in `honk-app` with the desktop app, which has no parameters and no zone for a query. An SDK runs them with its own function
+for a query. Add a case here when you change the language.
+
+Only the `message` of an error can be different: the one of the server has no value, because programs write it to a log.
+
 ## Before the cases
 
 [setup.json](setup.json) is the start of each file: `options` for `honk serve`, the `changes` that a token

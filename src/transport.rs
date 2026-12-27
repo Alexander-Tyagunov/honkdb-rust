@@ -46,6 +46,7 @@ const NOTHING_SAVED: &[&str] = &[
     "method_not_allowed",
     "name_retired",
     "no_backup_dir",
+    "no_views",
     "not_allowed",
     "not_found",
     "not_unique",

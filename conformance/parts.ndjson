@@ -1,7 +1,7 @@
 {"kind": "operation", "name": "create_collection", "desktop": "yes", "web": "yes", "mcp": "yes", "sdk": "raw"}
 {"kind": "operation", "name": "add_fields", "desktop": "yes", "web": "yes", "mcp": "yes", "sdk": "raw"}
-{"kind": "operation", "name": "rename_field", "desktop": "later: no screen yet", "web": "later: no screen yet", "mcp": "yes", "sdk": "raw"}
-{"kind": "operation", "name": "rename_collection", "desktop": "later: no screen yet", "web": "later: no screen yet", "mcp": "yes", "sdk": "raw"}
+{"kind": "operation", "name": "rename_field", "desktop": "yes", "web": "yes", "mcp": "yes", "sdk": "raw"}
+{"kind": "operation", "name": "rename_collection", "desktop": "yes", "web": "yes", "mcp": "yes", "sdk": "raw"}
 {"kind": "operation", "name": "create_index", "desktop": "yes", "web": "yes", "mcp": "yes", "sdk": "raw"}
 {"kind": "operation", "name": "set_rules", "desktop": "yes", "web": "yes", "mcp": "yes", "sdk": "raw"}
 {"kind": "operation", "name": "set_computed", "desktop": "yes", "web": "yes", "mcp": "yes", "sdk": "raw"}
@@ -10,36 +10,43 @@
 {"kind": "operation", "name": "set_triggers", "desktop": "yes", "web": "no: a stolen session must not change what others can do", "mcp": "yes", "sdk": "raw"}
 {"kind": "operation", "name": "set_schedules", "desktop": "yes", "web": "no: a stolen session must not change what others can do", "mcp": "yes", "sdk": "raw"}
 {"kind": "operation", "name": "set_roles", "desktop": "yes", "web": "no: a stolen session must not change what others can do", "mcp": "yes", "sdk": "raw"}
-{"kind": "operation", "name": "set_numbers", "desktop": "yes", "web": "later: only a new collection can have them", "mcp": "yes", "sdk": "raw"}
+{"kind": "operation", "name": "set_numbers", "desktop": "yes", "web": "yes", "mcp": "yes", "sdk": "raw"}
 {"kind": "operation", "name": "set_currency", "desktop": "yes", "web": "yes", "mcp": "yes", "sdk": "raw"}
 {"kind": "operation", "name": "set_choices", "desktop": "yes", "web": "yes", "mcp": "yes", "sdk": "raw"}
 {"kind": "operation", "name": "insert", "desktop": "yes", "web": "yes", "mcp": "yes", "sdk": "yes"}
 {"kind": "operation", "name": "update", "desktop": "yes", "web": "yes", "mcp": "yes", "sdk": "yes"}
 {"kind": "operation", "name": "delete", "desktop": "yes", "web": "yes", "mcp": "yes", "sdk": "yes"}
+{"kind": "operation", "name": "set_trigger", "desktop": "no: it uses set_triggers", "web": "no: a stolen session must not change what others can do", "mcp": "no: it uses set_triggers", "sdk": "raw"}
+{"kind": "operation", "name": "set_schedule", "desktop": "no: it uses set_schedules", "web": "no: a stolen session must not change what others can do", "mcp": "no: it uses set_schedules", "sdk": "raw"}
+{"kind": "operation", "name": "set_role", "desktop": "no: it uses set_roles", "web": "no: a stolen session must not change what others can do", "mcp": "no: it uses set_roles", "sdk": "raw"}
+{"kind": "operation", "name": "run_schedule", "desktop": "later: only the honk command and the API run one", "web": "no: a stolen session must not change what others can do", "mcp": "no: an agent can try one with set_schedules", "sdk": "raw"}
+{"kind": "operation", "name": "run", "desktop": "later: the query field only reads", "web": "no: only the honk command and the API run an action", "mcp": "no: an agent uses insert, update and delete", "sdk": "raw"}
 {"kind": "operation", "name": "undo", "desktop": "yes", "web": "yes", "mcp": "yes", "sdk": "raw"}
 {"kind": "operation", "name": "purge", "desktop": "yes", "web": "no: a stolen session must not erase", "mcp": "no: an agent must not erase", "sdk": "raw"}
 {"kind": "operation", "name": "set_time_zone", "desktop": "yes", "web": "no: only the owner sets the zone", "mcp": "yes", "sdk": "raw"}
 {"kind": "operation", "name": "keep_history", "desktop": "yes", "web": "no: a stolen session must not erase", "mcp": "no: an agent must not erase", "sdk": "raw"}
-{"kind": "operation", "name": "remove_history", "desktop": "later: the desktop app only starts the history", "web": "no: a stolen session must not erase", "mcp": "no: an agent must not erase", "sdk": "raw"}
+{"kind": "operation", "name": "remove_history", "desktop": "yes", "web": "no: a stolen session must not erase", "mcp": "no: an agent must not erase", "sdk": "raw"}
 {"kind": "operation", "name": "create_memory", "desktop": "no: the app only shows the memory", "web": "no: the app only shows the memory", "mcp": "no: the first note makes the memory", "sdk": "raw"}
-{"kind": "operation", "name": "remember", "desktop": "no: the app only shows the memory", "web": "no: the app only shows the memory", "mcp": "no: it has its own tool remember", "sdk": "later: no SDK has it on main yet"}
-{"kind": "operation", "name": "forget", "desktop": "no: the app only shows the memory", "web": "no: the app only shows the memory", "mcp": "no: it has its own tool forget", "sdk": "later: no SDK has it on main yet"}
+{"kind": "operation", "name": "remember", "desktop": "no: the app only shows the memory", "web": "no: the app only shows the memory", "mcp": "no: it has its own tool remember", "sdk": "yes"}
+{"kind": "operation", "name": "forget", "desktop": "no: the app only shows the memory", "web": "no: the app only shows the memory", "mcp": "no: it has its own tool forget", "sdk": "yes"}
 {"kind": "address", "name": "/healthz", "sdk": "yes"}
 {"kind": "address", "name": "/readyz", "sdk": "yes"}
 {"kind": "address", "name": "/metrics", "sdk": "no: for the program that watches the server"}
 {"kind": "address", "name": "/v1/info", "sdk": "yes"}
 {"kind": "address", "name": "/v1/describe", "sdk": "yes"}
-{"kind": "address", "name": "/v1/schema", "sdk": "later: no call yet"}
+{"kind": "address", "name": "/v1/schema", "sdk": "yes"}
+{"kind": "address", "name": "/v1/views", "sdk": "no: a draft for the apps"}
+{"kind": "address", "name": "/v1/rules", "sdk": "no: a draft for the honk command"}
 {"kind": "address", "name": "/v1/query", "sdk": "yes"}
-{"kind": "address", "name": "/v1/export", "sdk": "later: no call yet"}
+{"kind": "address", "name": "/v1/export", "sdk": "yes"}
 {"kind": "address", "name": "/v1/write", "sdk": "yes"}
-{"kind": "address", "name": "/v1/load", "sdk": "later: no call yet"}
+{"kind": "address", "name": "/v1/load", "sdk": "yes"}
 {"kind": "address", "name": "/v1/history", "sdk": "yes"}
 {"kind": "address", "name": "/v1/backup", "sdk": "yes"}
 {"kind": "address", "name": "/v1/file", "sdk": "yes"}
 {"kind": "address", "name": "/mcp", "sdk": "no: for agents"}
-{"kind": "address", "name": "/v1/pattern", "sdk": "later: the address is a draft, and no SDK has a call yet"}
-{"kind": "address", "name": "/v1/recall", "sdk": "later: no SDK has it on main yet"}
+{"kind": "address", "name": "/v1/pattern", "sdk": "yes"}
+{"kind": "address", "name": "/v1/recall", "sdk": "yes"}
 {"kind": "word", "name": "where", "desktop": "yes", "web": "yes", "mcp": "yes"}
 {"kind": "word", "name": "select", "desktop": "yes", "web": "yes", "mcp": "yes"}
 {"kind": "word", "name": "sort", "desktop": "yes", "web": "yes", "mcp": "yes"}
@@ -53,19 +60,19 @@
 {"kind": "word", "name": "min", "desktop": "yes", "web": "yes", "mcp": "yes"}
 {"kind": "word", "name": "max", "desktop": "yes", "web": "yes", "mcp": "yes"}
 {"kind": "word", "name": "lower", "desktop": "yes", "web": "yes", "mcp": "yes"}
-{"kind": "word", "name": "upper", "desktop": "later: the editor does not suggest it", "web": "later: the editor does not suggest it", "mcp": "yes"}
+{"kind": "word", "name": "upper", "desktop": "yes", "web": "yes", "mcp": "yes"}
 {"kind": "word", "name": "year", "desktop": "yes", "web": "yes", "mcp": "yes"}
 {"kind": "word", "name": "quarter", "desktop": "yes", "web": "yes", "mcp": "yes"}
 {"kind": "word", "name": "month", "desktop": "yes", "web": "yes", "mcp": "yes"}
 {"kind": "word", "name": "week", "desktop": "yes", "web": "yes", "mcp": "yes"}
-{"kind": "word", "name": "weekday", "desktop": "later: the editor does not suggest it", "web": "later: the editor does not suggest it", "mcp": "yes"}
-{"kind": "word", "name": "date", "desktop": "later: the editor does not suggest it", "web": "later: the editor does not suggest it", "mcp": "yes"}
+{"kind": "word", "name": "weekday", "desktop": "yes", "web": "yes", "mcp": "yes"}
+{"kind": "word", "name": "date", "desktop": "yes", "web": "yes", "mcp": "yes"}
 {"kind": "word", "name": "add_months", "desktop": "yes", "web": "yes", "mcp": "yes"}
 {"kind": "word", "name": "workdays", "desktop": "yes", "web": "yes", "mcp": "yes"}
 {"kind": "word", "name": "round", "desktop": "yes", "web": "yes", "mcp": "yes"}
 {"kind": "word", "name": "today", "desktop": "yes", "web": "yes", "mcp": "yes"}
 {"kind": "word", "name": "now", "desktop": "yes", "web": "yes", "mcp": "yes"}
-{"kind": "word", "name": "has", "desktop": "later: the editor does not suggest it", "web": "later: the editor does not suggest it", "mcp": "yes"}
+{"kind": "word", "name": "has", "desktop": "yes", "web": "yes", "mcp": "yes"}
 {"kind": "word", "name": "and", "desktop": "yes", "web": "yes", "mcp": "yes"}
 {"kind": "word", "name": "or", "desktop": "yes", "web": "yes", "mcp": "yes"}
 {"kind": "word", "name": "not", "desktop": "yes", "web": "yes", "mcp": "yes"}

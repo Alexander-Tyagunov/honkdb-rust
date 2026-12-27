@@ -107,6 +107,73 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Schema" }
         default: { $ref: "#/components/responses/Error" }
+  /v1/rules:
+    parameters: [{ $ref: "#/components/parameters/RequestCheck" }]
+    get:
+      operationId: rules
+      x-read: true
+      tags: [data]
+      summary: The triggers, scheduled actions and roles
+      x-role: read
+      x-state: draft
+      responses:
+        "200":
+          description: A token with a role of the database gets 403
+          headers:
+            Honk-Request-Id: { $ref: "#/components/headers/RequestId" }
+            Honk-Api-Version: { $ref: "#/components/headers/ApiVersion" }
+            Honk-Request-Check: { $ref: "#/components/headers/RequestCheck" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Rules" }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/views:
+    parameters: [{ $ref: "#/components/parameters/RequestCheck" }]
+    get:
+      operationId: views
+      x-read: true
+      tags: [owner]
+      summary: The live views of the database
+      x-role: read
+      x-state: draft
+      responses:
+        "200":
+          description: A token with a role of the database gets 403
+          headers:
+            Honk-Request-Id: { $ref: "#/components/headers/RequestId" }
+            Honk-Api-Version: { $ref: "#/components/headers/ApiVersion" }
+            Honk-Request-Check: { $ref: "#/components/headers/RequestCheck" }
+          content:
+            application/json:
+              schema: { type: object }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: change_views
+      x-read: false
+      tags: [owner]
+      summary: Preview, publish, stop or remove a live view
+      x-role: read
+      x-state: draft
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [act]
+              properties:
+                act: { type: string, enum: [preview, publish, stop, remove] }
+      responses:
+        "200":
+          description: The server permits this only for an admin token, or for a token from honk token publish
+          headers:
+            Honk-Request-Id: { $ref: "#/components/headers/RequestId" }
+            Honk-Api-Version: { $ref: "#/components/headers/ApiVersion" }
+            Honk-Request-Check: { $ref: "#/components/headers/RequestCheck" }
+          content:
+            application/json:
+              schema: { type: object }
+        default: { $ref: "#/components/responses/Error" }
   /v1/query:
     parameters: [{ $ref: "#/components/parameters/RequestCheck" }]
     post:
@@ -537,7 +604,7 @@ components:
                 "404": [not_found, record_not_found]
                 "405": [method_not_allowed]
                 "408": [request_timeout]
-                "409": [id_exists, not_unique, broken_link, backup_running, no_backup_dir, cursor_expired, key_reused, record_changed, note_exists, roles_can_use, name_retired, saved_answer_unavailable]
+                "409": [id_exists, not_unique, broken_link, backup_running, no_backup_dir, no_views, cursor_expired, key_reused, record_changed, note_exists, roles_can_use, name_retired, saved_answer_unavailable]
                 "413": [request_too_large]
                 "421": [wrong_host]
                 "422": [required, check_failed, query_too_large, query_timeout, result_too_large, write_too_large, too_many_renames]
@@ -951,6 +1018,17 @@ components:
           description: Only in a dry run, as visible_to_roles
           type: [array, boolean]
           items: { type: string }
+    Ran:
+      description: What the action of run did
+      x-state: draft
+      type: object
+      required: [writes, changed]
+      properties:
+        writes: { $ref: "#/components/schemas/Count", description: How many records it inserted, updated or deleted }
+        changed:
+          description: The ids of the first records, by the name of the collection
+          type: object
+          additionalProperties: { type: array, items: { $ref: "#/components/schemas/AnswerId" } }
     SecondLink:
       description: A warning. The collection has two links to the target now, so has() must name one of them.
       x-state: draft
@@ -967,7 +1045,8 @@ components:
       required: [op]
       properties:
         op:
-          enum: [create_collection, create_index, set_rules, set_computed, set_unique_together, set_checks, set_triggers, set_schedules, set_roles, set_numbers, set_currency, set_choices, set_time_zone, undo, purge, keep_history, remove_history]
+          description: set_trigger, set_schedule, set_role, run_schedule and run are drafts
+          enum: [create_collection, create_index, set_rules, set_computed, set_unique_together, set_checks, set_triggers, set_schedules, set_roles, set_numbers, set_currency, set_choices, set_time_zone, set_trigger, set_schedule, set_role, run_schedule, run, undo, purge, keep_history, remove_history]
     Written:
       type: object
       required: [committed, inserted_ids]
@@ -1010,6 +1089,10 @@ components:
             values, and the schema stays, for example a new field.
           x-state: draft
           const: true
+        undone_records:
+          description: Only for an undo, and never in a repeated answer. The number of records that it took back.
+          x-state: draft
+          allOf: [{ $ref: "#/components/schemas/Count" }]
         note:
           description: >-
             Only after purge or remove_history, also in a repeated answer. A text for a person with the next steps: run
@@ -1018,6 +1101,7 @@ components:
           x-state: draft
           type: string
         triggers: { type: array, items: { type: object } }
+        ran: { type: array, x-state: draft, items: { $ref: "#/components/schemas/Ran" }, description: "Only with run, and never in a repeated answer" }
         notes: { type: array, x-state: draft, items: { $ref: "#/components/schemas/SavedNote" }, description: "One for each remember, and never in a repeated answer" }
     DryRun:
       type: object
@@ -1055,6 +1139,7 @@ components:
           type: string
         schema_kept: { const: true, x-state: draft, description: "Only for an undo, as in Written" }
         triggers: { type: array, items: { type: object } }
+        ran: { type: array, x-state: draft, items: { $ref: "#/components/schemas/Ran" } }
         notes: { type: array, x-state: draft, items: { $ref: "#/components/schemas/SavedNote" } }
     Difference:
       type: object
@@ -1369,6 +1454,42 @@ components:
             days: { type: [integer, "null"] }
         caller: { $ref: "#/components/schemas/Caller" }
         collections: { type: array, items: { $ref: "#/components/schemas/Collection" } }
+    Rules:
+      x-state: draft
+      type: object
+      required: [triggers, schedules]
+      properties:
+        triggers:
+          description: Those of a collection are in the order of their runs
+          type: array
+          items:
+            type: object
+            required: [collection, name, rule]
+            properties:
+              collection: { type: string }
+              name: { type: string }
+              rule: { type: string }
+        schedules:
+          type: array
+          items:
+            type: object
+            required: [name, rule, next, last, error]
+            properties:
+              name: { type: string }
+              rule: { type: string }
+              next: { type: [string, "null"] }
+              last: { type: [string, "null"] }
+              error: { type: [string, "null"], description: Why the last run failed }
+        roles:
+          description: Only for an admin
+          type: array
+          items:
+            type: object
+            required: [name, rule, error]
+            properties:
+              name: { type: string }
+              rule: { type: string }
+              error: { type: [string, "null"], description: Why the role does not work }
     Collection:
       type: object
       required: [name, access, is_filtered, count, fields, computed]

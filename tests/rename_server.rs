@@ -165,7 +165,8 @@ fn an_undo_and_a_purge_tell_what_stays() {
     let plan = admin.dry_run(&[undo()], &WriteOptions::new()).unwrap();
     assert!(plan.schema_kept && plan.other.is_empty(), "{plan:?}");
     let saved = write(&admin, undo()).unwrap();
-    assert_eq!((saved.schema_kept, saved.other.is_empty()), (Some(true), true), "{saved:?}");
+    assert_eq!(saved.schema_kept, Some(true), "{saved:?}");
+    assert!(saved.other.keys().eq(["undone_records"]), "{saved:?}");
     let rows = admin.query(&Query::new("customers | select mail")).unwrap().rows;
     assert_eq!(rows, [[Value::from("a")]]);
     admin.query(&Query::new("others")).unwrap();

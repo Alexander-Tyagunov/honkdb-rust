@@ -29,7 +29,7 @@ use serde_json::value::RawValue;
 use serde_json::{Value as Json, json};
 
 /// The version of the cases that this file knows.
-const VERSION: &str = "1.12";
+const VERSION: &str = "1.20";
 
 /// The header with the key of a write.
 const KEY: &str = "Idempotency-Key";
@@ -413,8 +413,13 @@ fn param(json: &Json) -> Param {
         return json["value"].as_f64().unwrap().into();
     }
     let text = json["value"].as_str().unwrap();
-    if json["type"] == "int" {
-        return text.parse::<i64>().unwrap().into();
+    match json["type"].as_str().unwrap() {
+        "int" => return text.parse::<i64>().unwrap().into(),
+        "decimal" => return Value::Decimal(text.parse().unwrap()).into(),
+        "date" => return Value::Date(text.parse().unwrap()).into(),
+        "timestamp" => return Value::Timestamp(text.parse().unwrap()).into(),
+        "appointment" => return Value::Appointment(text.parse().unwrap()).into(),
+        _ => {}
     }
     match json["type"].as_str().unwrap().split_once(' ') {
         Some(("money", currency)) => Param::money(currency, text.parse().unwrap()),
@@ -531,13 +536,16 @@ fn send(db: &Client, case: &Json) -> Result<Json, Error> {
             Ok(shown)
         }
         ("POST", "/v1/query") => {
-            only(&["max_rows", "params", "query"]);
+            only(&["max_rows", "params", "query", "zone"]);
             let mut query = Query::new(body["query"].as_str().unwrap());
             for (name, json) in body["params"].as_object().into_iter().flatten() {
                 query = query.param(name, param(json));
             }
             if let Some(rows) = body["max_rows"].as_u64() {
                 query = query.max_rows(rows.try_into().unwrap());
+            }
+            if let Some(zone) = body["zone"].as_str() {
+                query = query.zone(zone);
             }
             db.query(&query).map(|result| shown_result(&result))
         }
@@ -1010,7 +1018,10 @@ fn shown_value(value: &Value) -> Json {
         // `fits` compares the number, and not its text.
         Value::Decimal(value) => json!({ "$decimal": value.as_str() }),
         Value::String(value) => value.as_str().into(),
+        Value::Date(value) => value.to_string().into(),
         Value::Timestamp(value) => value.to_string().into(),
+        Value::Appointment(value) => value.to_string().into(),
+        Value::Json(value) => serde_json::from_str(value.as_str()).unwrap(),
         Value::File(file) => json!({
             "name": file.name,
             "type": file.media_type,
@@ -1333,8 +1344,8 @@ macro_rules! files {
 }
 
 files!(
-    add_fields connection expected export files hidden hidden_schema labels load memory pattern rate rename repeat
-    request_check requests schema tokens values
+    add_fields connection expected export files hidden hidden_schema labels language load memory pattern rate rename
+    repeat request_check requests schema tokens values
 );
 
 /// The names of the files in the folder, in the order of the alphabet.
@@ -1460,6 +1471,14 @@ fn check_request(case: &Json, token: &str, request: &Request) {
             if param["type"] == "int" {
                 *param = param["value"].as_str().unwrap().parse::<i64>().unwrap().into();
             }
+            // The client leaves out the zeros at the end of a fraction, which is the same amount.
+            if param["type"].as_str().is_some_and(|kind| kind.starts_with("money ")) {
+                let amount = param["value"].as_str().unwrap();
+                let (whole, fraction) = amount.split_once('.').unwrap_or((amount, ""));
+                let fraction = fraction.trim_end_matches('0');
+                let dot = if fraction.is_empty() { "" } else { "." };
+                param["value"] = format!("{whole}{dot}{fraction}").into();
+            }
         }
         if path == "/v1/recall" {
             // The client writes 1 as 1.0 here, which is the same number.
@@ -1528,7 +1547,8 @@ fn operations() -> BTreeMap<(String, String), bool> {
 #[test]
 fn the_client_repeats_exactly_the_reads_of_the_contract() {
     // Operations without a call in this client. A new one in the contract must come here or into the client.
-    let no_call = [("GET", "/metrics")];
+    let no_call =
+        [("GET", "/metrics"), ("GET", "/v1/rules"), ("GET", "/v1/views"), ("POST", "/v1/views")];
     let place = FilePlace::new("things", 1, "scan");
     let changes = [Change::delete("things", 1)];
     let none = WriteOptions::new();

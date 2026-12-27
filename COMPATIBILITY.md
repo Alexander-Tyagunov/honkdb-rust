@@ -16,13 +16,13 @@ The last complete run of the tests was with this version of HonkDB:
 
 | | |
 | --- | --- |
-| Commit | `ee6c5cc0e9d56a5d81ddc4c42de4628958a6f6ae848610cf1bf7281753acd209` |
+| Commit | `b0c29fa6c58fc97d7e1694cb4d31db240a5a5c0a3e8b3eeaa7f5e5a4679e13a0` |
 | Version | 0.2.0 |
-| SHA-256 of the program for the tests | `8e593b71efd286940557db49fd1dd9f631bbc9d0a7abddf67b8130e7580a8e59`, built for Linux |
-| Shared cases of the API | 1.12, from the same commit |
+| SHA-256 of the program for the tests | `fbad50de08f0a7a4fbc8f39688a2f8168ad89ceb9857839f86647b834d04223d`, a debug build for Linux |
+| Shared cases of the API | 1.20, from the same commit |
 
-`conformance/` has an unchanged copy of the shared cases 1.12 and of `openapi.yaml`, from the commit
-`ee6c5cc0e9d56a5d81ddc4c42de4628958a6f6ae848610cf1bf7281753acd209`. `tests/conformance.rs` runs 349 of the 516 cases. It
+`conformance/` has an unchanged copy of the shared cases 1.20 and of `openapi.yaml`, from the commit
+`b0c29fa6c58fc97d7e1694cb4d31db240a5a5c0a3e8b3eeaa7f5e5a4679e13a0`. `tests/conformance.rs` runs 427 of the 594 cases. It
 lists each of the others with the reason, for example because the client writes the header itself.
 
 ### New fields and hashes of files
@@ -151,7 +151,7 @@ these two crates.
 
 ## Tested
 
-On 2026-12-26, all tests passed on Linux with an x86-64 processor, with Rust 1.97.0 and the version of HonkDB in the
+On 2026-12-27, all tests passed on Linux with an x86-64 processor, with Rust 1.100.1 and the version of HonkDB in the
 first table. This included the tests with a real server, the shared cases that this client can run, and the examples.
 The version before [agent memory](#agent-memory), which has [other names](#other-names), also passed `scripts/check.sh`
 on macOS with an ARM processor and Rust 1.88.0, with HonkDB at the commit
