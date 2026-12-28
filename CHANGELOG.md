@@ -45,5 +45,10 @@
   saved nothing.
 - `content` reads the content of a website, which is a draft in HonkDB. `write` and `dry_run` take its operations, and
   their results have `content`. Before, the client refused a null `expected` of `publish`, `go_back` and `set_type`.
+- The module `website` has a type for each operation on the content of a website, and for its result.
+- `Value`, `Record`, `Json` and `Change` take a `serde_json::Value`, and `Json::read` makes a type of your program from
+  an answer. So nothing goes through a text that your program makes.
+- The client knows the operations `set_settings` and `delete_settings`, and the codes `no_content` and `content_exists`.
+  Before, it refused the `expected` of `delete_type`.
 - A note can be about one record, with `about` and `record`, and name its proof in `cites`. `Recall` has `record`,
   `ids` and `steps`, and `steps` of the answer tells how the server came to each note.

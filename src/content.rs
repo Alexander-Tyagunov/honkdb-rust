@@ -13,6 +13,7 @@ pub(crate) const OPERATIONS: &[&str] = &[
     "add_document",
     "delete_block",
     "delete_document",
+    "delete_settings",
     "delete_type",
     "erase_version",
     "go_back",
@@ -21,6 +22,7 @@ pub(crate) const OPERATIONS: &[&str] = &[
     "publish",
     "restore_document",
     "set_block",
+    "set_settings",
     "set_type",
 ];
 

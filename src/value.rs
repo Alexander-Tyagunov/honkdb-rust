@@ -101,6 +101,36 @@ impl Json {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// Reads the JSON into a type of your own, or into a [`serde_json::Value`].
+    ///
+    /// The type decides how exact a number is. A [`serde_json::Value`] keeps each integer of an `i64` or a `u64`, and
+    /// makes the nearest `f64` of each other number. The error has no part of the JSON.
+    ///
+    /// `serde_json` reads at most 127 levels of lists and objects, but an answer can have 131. A deeper one is an error
+    /// here, and [`Json::as_str`] still has its text.
+    ///
+    /// ```
+    /// use honkdb::Json;
+    ///
+    /// # fn main() -> Result<(), honkdb::Error> {
+    /// let json = Json::parse(r#"{"live": 3}"#)?;
+    /// let answer: serde_json::Value = json.read()?;
+    /// assert_eq!(answer["live"], 3);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn read<'a, T: serde::Deserialize<'a>>(&'a self) -> Result<T, Error> {
+        serde_json::from_str(&self.0)
+            .map_err(|_| Error::protocol("read", "the JSON does not fit the type of the program"))
+    }
+}
+
+/// Keeps the order of the members, when your `serde_json` keeps it.
+impl From<serde_json::Value> for Json {
+    fn from(value: serde_json::Value) -> Self {
+        Json(value.to_string())
+    }
 }
 
 /// Hides the text.
@@ -177,6 +207,23 @@ impl Value {
     /// The exact number, or nothing for another type.
     pub fn as_decimal(&self) -> Option<Decimal> {
         if let Value::Decimal(value) = self { Some(value.clone()) } else { None }
+    }
+
+    /// Returns the members of an object, and nothing for another value.
+    pub(crate) fn into_members(self) -> Option<Record> {
+        match self {
+            Value::Record(record) => Some(record),
+            Value::Json(json) => {
+                let mut members = Record::new();
+                let clock = Clock::unlimited();
+                let is_object = Raw::new(json.as_str(), &clock).members(|name, value| {
+                    members.insert(name, Json::from_answer(value));
+                    true
+                });
+                is_object.then_some(members)
+            }
+            _ => None,
+        }
     }
 
     fn type_name(&self) -> &'static str {
@@ -292,6 +339,40 @@ impl From<FileHash> for Value {
     }
 }
 
+/// Keeps each digit of a number that the [`serde_json::Value`] has.
+impl From<serde_json::Value> for Value {
+    fn from(value: serde_json::Value) -> Self {
+        match value {
+            serde_json::Value::Null => Value::Null,
+            serde_json::Value::Bool(value) => Value::Bool(value),
+            serde_json::Value::Number(number) => {
+                number.as_i64().map_or_else(|| Value::Json(Json(number.to_string())), Value::Int)
+            }
+            serde_json::Value::String(text) => Value::String(text),
+            serde_json::Value::Array(list) => list.into(),
+            serde_json::Value::Object(members) => Value::Record(members.into()),
+        }
+    }
+}
+
+impl From<serde_json::Map<String, serde_json::Value>> for Record {
+    fn from(members: serde_json::Map<String, serde_json::Value>) -> Self {
+        members.into_iter().map(|(name, value)| (name, value.into())).collect()
+    }
+}
+
+/// It fails for anything else than an object.
+impl TryFrom<serde_json::Value> for Record {
+    type Error = Error;
+
+    fn try_from(value: serde_json::Value) -> Result<Self, Error> {
+        match value {
+            serde_json::Value::Object(members) => Ok(members.into()),
+            _ => Err(Error::refuse("the value is not a JSON object")),
+        }
+    }
+}
+
 impl From<Json> for Value {
     fn from(json: Json) -> Self {
         Value::Json(json)
@@ -373,6 +454,12 @@ impl<N: Into<String>, const COUNT: usize> From<[(N, Value); COUNT]> for Record {
 impl<N: Into<String>> FromIterator<(N, Value)> for Record {
     fn from_iter<I: IntoIterator<Item = (N, Value)>>(fields: I) -> Self {
         Record(fields.into_iter().map(|(name, value)| (name.into(), value)).collect())
+    }
+}
+
+impl Extend<(String, Value)> for Record {
+    fn extend<I: IntoIterator<Item = (String, Value)>>(&mut self, fields: I) {
+        self.0.extend(fields);
     }
 }
 

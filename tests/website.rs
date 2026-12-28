@@ -4,7 +4,13 @@
 mod common;
 
 use common::{CHECK, Reply, Request, Server, TOKEN};
+use honkdb::website::{
+    AddBlocks, AddDocument, Added, BlockId, Changed, Defined, DeleteBlock, DeleteDocument,
+    DeleteSettings, DeleteType, EraseVersion, GoBack, MoveBlock, MoveDocument, NewBlock, Place,
+    Publish, Published, RestoreDocument, Restored, SetBlock, SetSettings, SetType, create_content,
+};
 use honkdb::{Change, Content, Error, Json, Kind, Record, Value, WriteOptions};
+use serde_json::{Value as Read, json};
 
 const LONG: i64 = 9_007_199_254_740_993;
 
@@ -12,7 +18,7 @@ fn none() -> WriteOptions {
     WriteOptions::new()
 }
 
-fn json(text: &str) -> Value {
+fn raw(text: &str) -> Value {
     Json::parse(text).unwrap().into()
 }
 
@@ -40,7 +46,7 @@ fn a_question_sends_exactly_these_bytes() {
     };
     ask("pages", "version", LONG.into());
     ask("types", "names", vec!["page"].into());
-    ask("a_later_question", "of", json("1.50"));
+    ask("a_later_question", "of", raw("1.50"));
     ask("find", "exact", false.into());
     let expected = [
         r#"{"ask":"pages"}"#,
@@ -73,9 +79,9 @@ fn a_question_that_lost_a_member_is_not_sent() {
         " \n".into(),
         Vec::<Value>::new().into(),
         None::<i64>.into(),
-        json(" null "),
-        json(r#"" ""#),
-        json(" [ ] "),
+        raw(" null "),
+        raw(r#"" ""#),
+        raw(" [ ] "),
         f64::NAN.into(),
     ] {
         refused("pages", Record::from([("path", value)]));
@@ -226,6 +232,8 @@ fn each_operation_with_a_result_needs_it() {
         "publish",
         "go_back",
         "erase_version",
+        "set_settings",
+        "delete_settings",
     ];
     let server = Server::with_json(common::SAVED);
     for name in names {
@@ -238,15 +246,236 @@ fn each_operation_with_a_result_needs_it() {
 fn expected_of_the_content_can_be_null() {
     let server = Server::with_json(common::SAVED);
     let db = server.client();
-    for op in ["publish", "go_back", "set_type"] {
+    for op in ["publish", "go_back", "set_type", "delete_type", "set_settings", "delete_settings"] {
         for expected in [Value::Null, 3.into(), "a hash".into()] {
             db.write(&[Change::operation(op, [("expected", expected)])], &none()).unwrap();
         }
     }
-    assert_eq!(server.requests().len(), 9);
+    assert_eq!(server.requests().len(), 18);
     // Null for a record is still a comparison that got lost.
     for op in ["update", "delete", "set_block"] {
         let change = Change::operation(op, [("expected", Value::Null)]);
         assert_eq!(db.write(&[change], &none()).unwrap_err().kind(), Kind::Request, "{op}");
+    }
+}
+
+/// The body of a write with these changes, without the brackets around them.
+fn body_of(change: impl Into<Change>) -> String {
+    let server = Server::with_json(common::SAVED);
+    server.client().write(&[change.into()], &none()).unwrap();
+    let body: Read = serde_json::from_str(server.requests()[0].text()).unwrap();
+    body["changes"][0].to_string()
+}
+
+#[test]
+fn each_type_makes_its_operation() {
+    let hero = || NewBlock::new("hero").named("top").setting("n", LONG);
+    let inner = NewBlock::new("page").settings(json!({"title": "T", "o": {"a": [1.5, null]}}));
+    let page = inner.slot("main", [hero()]).slot("main", [NewBlock::new("text")]);
+    let id = BlockId::from(4);
+    let rows: Vec<(Change, Read)> = vec![
+        (create_content(), json!({"op": "create_content"})),
+        (
+            SetType::new("hero", json!({"settings": []})).into(),
+            json!({"op": "set_type", "name": "hero", "definition": {"settings": []}}),
+        ),
+        (
+            SetType::new("hero", json!({})).expected("h").into(),
+            json!({"op": "set_type", "name": "hero", "definition": {}, "expected": "h"}),
+        ),
+        (
+            DeleteType::new("hero", "h").into(),
+            json!({"op": "delete_type", "name": "hero", "expected": "h"}),
+        ),
+        (
+            SetSettings::new("spacing", json!([{"name": "top"}])).expected("h").into(),
+            json!({"op": "set_settings", "name": "spacing", "settings": [{"name": "top"}],
+                "expected": "h"}),
+        ),
+        (
+            DeleteSettings::new("spacing", "h").into(),
+            json!({"op": "delete_settings", "name": "spacing", "expected": "h"}),
+        ),
+        (
+            AddDocument::new("index", page).named("home").into(),
+            json!({"op": "add_document", "path": "index", "as": "home", "block": {
+                "type": "page", "settings": {"title": "T", "o": {"a": [1.5, null]}},
+                "slots": {"main": [
+                    {"type": "hero", "as": "top", "settings": {"n": LONG}}, {"type": "text"}
+                ]}
+            }}),
+        ),
+        (
+            MoveDocument::new(1, "a", 2).into(),
+            json!({"op": "move_document", "document": 1, "path": "a", "seen": 2}),
+        ),
+        (
+            DeleteDocument::new(1, 2).into(),
+            json!({"op": "delete_document", "document": 1, "seen": 2}),
+        ),
+        (
+            RestoreDocument::new(1, 3).seen(2).into(),
+            json!({"op": "restore_document", "document": 1, "version": 3, "seen": 2}),
+        ),
+        (
+            AddBlocks::new(Place::into_slot(id.clone(), "main"), [hero()]).into(),
+            json!({"op": "add_blocks", "at": {"into": 4, "slot": "main"},
+                "blocks": [{"type": "hero", "as": "top", "settings": {"n": LONG}}]}),
+        ),
+        (
+            SetBlock::new("top", json!({"a": null})).seen(2).into(),
+            json!({"op": "set_block", "block": "top", "settings": {"a": null}, "seen": 2}),
+        ),
+        (
+            MoveBlock::new(4, Place::before("top")).seen(2).into(),
+            json!({"op": "move_block", "block": 4, "at": {"before": "top"}, "seen": 2}),
+        ),
+        (
+            MoveBlock::new(4, Place::after(5)).into(),
+            json!({"op": "move_block", "block": 4, "at": {"after": 5}}),
+        ),
+        (DeleteBlock::new(4).seen(2).into(), json!({"op": "delete_block", "block": 4, "seen": 2})),
+        (Publish::new(None).into(), json!({"op": "publish", "expected": null})),
+        (
+            Publish::new(Some(3)).documents([1, 2]).remove([5]).sha256("h").label("May").into(),
+            json!({"op": "publish", "expected": 3, "documents": [1, 2], "remove": [5],
+                "sha256": "h", "label": "May"}),
+        ),
+        (GoBack::new(2, 3).into(), json!({"op": "go_back", "version": 2, "expected": 3})),
+        (EraseVersion::new(2).into(), json!({"op": "erase_version", "version": 2})),
+    ];
+    for (change, wanted) in rows {
+        let sent: Read = serde_json::from_str(&body_of(change)).unwrap();
+        assert_eq!(sent, wanted);
+        // The same operation from its JSON.
+        let sent: Read =
+            serde_json::from_str(&body_of(Change::try_from(wanted.clone()).unwrap())).unwrap();
+        assert_eq!(sent, wanted);
+    }
+}
+
+#[test]
+fn settings_that_are_no_object_are_not_sent() {
+    let server = Server::with_json(common::SAVED);
+    let db = server.client();
+    for wrong in [json!(null), json!([]), json!("private"), json!(1)] {
+        let block = || NewBlock::new("text").settings(wrong.clone());
+        let deep = NewBlock::new("page").slot("main", [NewBlock::new("row"), block()]);
+        let changes: [Change; 4] = [
+            SetBlock::new(1, wrong.clone()).into(),
+            AddBlocks::new(Place::after(1), [NewBlock::new("row"), block()]).into(),
+            AddDocument::new("index", deep).into(),
+            AddDocument::new("index", block()).into(),
+        ];
+        for change in changes {
+            let error = db.write(&[change], &none()).unwrap_err();
+            assert_eq!(error.kind(), Kind::Request);
+            assert_hides(&format!("{error} {error:?}"));
+        }
+    }
+    assert!(server.requests().is_empty());
+    // An object can also come as a text.
+    let sent = body_of(SetBlock::new(1, Json::parse(r#"{"a":1.50}"#).unwrap()));
+    assert!(sent.contains(r#""settings":{"a":1.5}"#), "{sent}");
+}
+
+#[test]
+fn an_operation_from_json_needs_its_name() {
+    for wrong in [json!([]), json!("publish"), json!({"private": 1}), json!({"op": 1})] {
+        let error = Change::try_from(wrong).unwrap_err();
+        assert_eq!(error.kind(), Kind::Request);
+        assert_hides(&format!("{error} {error:?}"));
+    }
+    let mut lost = json!({"op": "update", "collection": "a", "id": 1, "expected": null});
+    let server = Server::with_json(common::SAVED);
+    let write = |change: &Read| {
+        server.client().write(&[Change::try_from(change.clone()).unwrap()], &none())
+    };
+    assert_eq!(write(&lost).unwrap_err().kind(), Kind::Request);
+    lost["expected"] = json!({"n": 1});
+    write(&lost).unwrap();
+}
+
+#[test]
+fn a_value_from_serde_json_keeps_its_numbers() {
+    let text = r#"[9223372036854775807,-9223372036854775808,18446744073709551615,0.1,1e300,-0.0]"#;
+    let value: Read = serde_json::from_str(text).unwrap();
+    let server = Server::with_json(r#"{"pages":[]}"#);
+    let db = server.client();
+    db.content("pages", &Record::from([("n", value.clone().into())])).unwrap();
+    let sent: Read = serde_json::from_str(server.requests()[0].text()).unwrap();
+    assert_eq!(sent["n"], value);
+    assert_eq!(Json::from(value.clone()).read::<Read>().unwrap(), value);
+    // Each number becomes the nearest float.
+    let near = Json::parse("[0.10000000000000000555, 5e-324, 1.7976931348623157e308]").unwrap();
+    assert_eq!(near.read::<Vec<f64>>().unwrap(), [0.1, 5e-324, f64::MAX]);
+    // An answer can have more levels than `serde_json` reads.
+    let deep = |lists| {
+        let answer = format!(r#"{{"a":{}{}}}"#, "[".repeat(lists), "]".repeat(lists));
+        ask(&answer).unwrap().answer
+    };
+    assert!(deep(126).read::<Read>().is_ok());
+    assert_eq!(deep(127).read::<Read>().unwrap_err().kind(), Kind::Protocol);
+    let error = Json::parse(r#"{"a":"private"}"#).unwrap().read::<Vec<i64>>().unwrap_err();
+    assert_eq!(error.kind(), Kind::Protocol);
+    assert_hides(&format!("{error} {error:?}"));
+}
+
+#[test]
+fn the_results_have_types() {
+    let parse = |text: &str| Json::parse(text).unwrap();
+    let added = parse(
+        r#"{"document":1,"path":"private","revision":2,"blocks":[9007199254740993,4],"names":{"a":4}}"#,
+    );
+    let added = Added::try_from(&added).unwrap();
+    assert_eq!((added.document, added.revision, &added.blocks), (1, 2, &vec![LONG, 4]));
+    assert_eq!((added.names["a"], added.other.get("path").is_some()), (4, true));
+    assert_hides(&format!("{added:?}"));
+
+    let changed = Changed::try_from(&parse(r#"{"block":4,"revision":2,"changed":true}"#)).unwrap();
+    assert_eq!((changed.block, changed.document, changed.revision), (Some(4), None, 2));
+
+    let text = r#"{"document":1,"revision":2,"block_count":7,"media_ids":{"3":9},"deleted_documents":[5]}"#;
+    let back = Restored::try_from(&parse(text)).unwrap();
+    assert_eq!((back.media_ids[&3], back.deleted_documents), (9, vec![5]));
+    let back =
+        Restored::try_from(&parse(r#"{"document":1,"revision":2,"block_count":7}"#)).unwrap();
+    assert!(back.media_ids.is_empty() && back.deleted_documents.is_empty());
+
+    let kind = Defined::try_from(&parse(r#"{"type":"a","sha256":"h","changed":false}"#)).unwrap();
+    assert_eq!((kind.name.as_str(), kind.sha256.as_str(), kind.changed), ("a", "h", false));
+    let text = r#"{"settings":"s","sha256":"g","changed":true,
+        "types":[{"type":"a","sha256":"h","changed":true}]}"#;
+    let shared = Defined::try_from(&parse(text)).unwrap();
+    assert_eq!((shared.name.as_str(), &shared.types[0].name[..]), ("s", "a"));
+    let wrong = r#"{"settings":"s","sha256":"g","changed":true,"types":[{"type":"a"}]}"#;
+    assert!(Defined::try_from(&parse(wrong)).is_err());
+
+    let text = r#"{"sha256":"h","document_count":2,"changes":[
+        {"document":1,"path":"b","path_before":"a","change":"changed","changed_blocks":{"count":3}},
+        {"document":2,"path":"c","change":"removed","still_in":[1,2]}]}"#;
+    let plan = Published::try_from(&parse(text)).unwrap();
+    assert_eq!((plan.version, plan.changes.len()), (None, 2));
+    assert_eq!(plan.changes[0].path_before.as_deref(), Some("a"));
+    assert_eq!(
+        (plan.changes[1].change.as_str(), &plan.changes[1].still_in[..]),
+        ("removed", &[1, 2][..])
+    );
+    let back = Published::try_from(&parse(r#"{"version":3,"sha256":"h"}"#)).unwrap();
+    assert_eq!((back.version, back.changes.len()), (Some(3), 0));
+
+    for wrong in [
+        "[]",
+        "null",
+        "{}",
+        r#"{"document":"private","revision":2,"blocks":[]}"#,
+        r#"{"document":1,"revision":2,"blocks":["private"]}"#,
+        r#"{"document":1,"revision":2,"blocks":[1],"names":{"private":"x"}}"#,
+        r#"{"document":0,"revision":2,"blocks":[1]}"#,
+        r#"{"document":1.5,"revision":2,"blocks":[]}"#,
+    ] {
+        let error = Added::try_from(&parse(wrong)).unwrap_err();
+        assert_eq!(error.kind(), Kind::Protocol, "{wrong}");
+        assert_hides(&format!("{error} {error:?}"));
     }
 }

@@ -245,7 +245,8 @@ pub(crate) const LABEL: &str = "ref";
 const REMEMBER: &str = "remember";
 const FORGET: &str = "forget";
 /// The operations whose `expected` is a version or a hash, and not the values of a record. Null has a meaning there.
-const EXPECTS_NO_RECORD: &[&str] = &["publish", "go_back", "set_type"];
+const EXPECTS_NO_RECORD: &[&str] =
+    &["publish", "go_back", "set_type", "set_settings", "delete_type", "delete_settings"];
 /// The error for [`is_id`] with the record of a note.
 pub(crate) const WRONG_RECORD: &str =
     "the record of a note must be an id, more than 0 and without a zero in front";
@@ -479,6 +480,17 @@ impl Change {
         Change { op: op.into(), args: args.into(), wrong: None }
     }
 
+    /// Sets a member.
+    pub(crate) fn set(&mut self, name: &str, value: impl Into<Value>) {
+        self.args.insert(name, value);
+    }
+
+    /// Makes the write an error when there is a reason.
+    pub(crate) fn or_wrong(mut self, reason: Option<&'static str>) -> Self {
+        self.wrong = self.wrong.or(reason);
+        self
+    }
+
     /// Returns the name of the operation.
     pub(crate) fn op(&self) -> &str {
         &self.op
@@ -594,6 +606,29 @@ impl Change {
             ));
         }
         Ok(())
+    }
+}
+
+/// Reads one operation with its name in `op`, as the API has it. A write checks the rest.
+///
+/// ```
+/// use honkdb::Change;
+/// use serde_json::json;
+///
+/// # fn main() -> Result<(), honkdb::Error> {
+/// let change = Change::try_from(json!({ "op": "delete", "collection": "bills", "id": 7 }))?;
+/// # Ok(())
+/// # }
+/// ```
+impl TryFrom<serde_json::Value> for Change {
+    type Error = Error;
+
+    fn try_from(value: serde_json::Value) -> Result<Self, Error> {
+        let mut args = Record::try_from(value)?;
+        match args.remove("op") {
+            Some(Value::String(op)) => Ok(Change::operation(op, args)),
+            _ => Err(Error::refuse("the operation needs its name in `op`")),
+        }
     }
 }
 

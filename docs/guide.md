@@ -543,7 +543,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut members = Record::new();
     loop {
         let part = db.content("pages", &members)?;
-        let answer: serde_json::Value = serde_json::from_str(part.answer.as_str())?;
+        let answer: serde_json::Value = part.answer.read()?;
         for page in answer["pages"].as_array().into_iter().flatten() {
             let address = page["address"].as_str().unwrap_or_default();
             println!("{address} {}", page["html"].is_string());
@@ -556,8 +556,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-- `answer` is the whole answer as JSON, with each digit of a number. The example reads it with the crate `serde_json`,
-  which your program must have too.
+- `answer` is the whole answer as JSON, with each digit of a number. `read` makes a type of your own from it, or a
+  `serde_json::Value` as here. Your program needs the crate `serde_json` or `serde` for that.
 - `next` is `None` for a complete answer. If not, there is more: ask again with the same members and those of `next`.
 - **Ask for all parts with the `version` of the first one.** Without it, a publish between two parts mixes two
   versions. Each part of one version begins after the last path of the part before, so you get each page one time.
@@ -572,39 +572,66 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ### Change and publish the content
 
 `write` and `dry_run` take the [operations for the
-content](https://github.com/Alexander-Tyagunov/HonkDB/blob/main/docs/website.md#change-a-draft) with
-`Change::operation`, together with other changes. `content` of the result has one entry for each of them, in their
-order, for example with the id of a new document. This program publishes the first page. It needs the role `admin`:
+content](https://github.com/Alexander-Tyagunov/HonkDB/blob/main/docs/website.md#change-a-draft), together with other
+changes. The module `honkdb::website` has a type for each of them. The settings of a block and the definition of a type
+are free JSON, because each website has its own:
 
 ```rust
-use honkdb::{Change, Client, Kind, Record, WriteOptions};
+use honkdb::website::{AddDocument, Added, NewBlock, SetBlock};
+use honkdb::{Change, Client, WriteOptions};
+use serde_json::json;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let db = Client::new(&std::env::var("HONK_URL")?, &std::env::var("HONK_TOKEN")?)?;
+    let text = NewBlock::new("text").named("top").settings(json!({ "text": "Bread" }));
+    let page = NewBlock::new("page").setting("title", "Bakery").slot("main", [text]);
+    let changes: [Change; 2] = [
+        AddDocument::new("bakery", page).into(),
+        // The name of the block is only for this write.
+        SetBlock::new("top", json!({ "text": "Fresh bread" })).into(),
+    ];
+    let saved = db.write(&changes, &WriteOptions::new())?;
+    let results = saved.content.unwrap_or_default();
+    let added = Added::try_from(results.first().ok_or("saved, without a result")?)?;
+    println!("a page with {} blocks", added.blocks.len());
+    Ok(())
+}
+```
+
+`Change::try_from(json!({ "op": "move_block", ... }))` takes an operation as the API has it, also one that this version
+does not know. `Change::operation` does the same with a name and a `Record`.
+
+`content` of the result has one entry for each operation except `create_content`, in their order. `Added`, `Changed`,
+`Restored`, `Defined` and `Published` read an entry. **When this fails after a `write`, the write is saved. Do not send
+it again.**
+
+This program publishes the first page. It needs the role `admin`:
+
+```rust
+use honkdb::website::{Publish, Published};
+use honkdb::{Client, Kind, Record, WriteOptions};
 use serde_json::Value;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let db = Client::new(&std::env::var("HONK_URL")?, &std::env::var("HONK_TOKEN")?)?;
-    let versions = db.content("versions", &Record::new())?;
-    let versions: Value = serde_json::from_str(versions.answer.as_str())?;
-    let outline = db.content("outline", &Record::from([("path", "index".into())]))?;
-    let outline: Value = serde_json::from_str(outline.answer.as_str())?;
-    let mut publish = Record::from([
-        ("expected", versions["live"].as_i64().into()),
-        ("documents", vec![outline["document"].as_i64()].into()),
-    ]);
+    let versions: Value = db.content("versions", &Record::new())?.answer.read()?;
+    let place = Record::from([("path", "index".into())]);
+    let outline: Value = db.content("outline", &place)?.answer.read()?;
+    let document = outline["document"].as_i64().ok_or("no document")?;
+    let publish = Publish::new(versions["live"].as_i64()).documents([document]);
 
-    let tried = [Change::operation("publish", publish.clone())];
-    let tried = db.dry_run(&tried, &WriteOptions::new())?.content.unwrap_or_default();
-    let tried: Value = serde_json::from_str(tried.first().ok_or("no result")?.as_str())?;
-    for page in tried["changes"].as_array().into_iter().flatten() {
-        let text = |name: &str| page[name].as_str().unwrap_or_default();
-        println!("{} {}", text("path"), text("change"));
+    let tried = db.dry_run(&[publish.clone().into()], &WriteOptions::new())?;
+    let tried = tried.content.unwrap_or_default();
+    let tried = Published::try_from(tried.first().ok_or("no result")?)?;
+    for page in &tried.changes {
+        println!("{} {}", page.path, page.change);
     }
     // Show the changes to a person here. The hash stops the publish when a draft changed since then.
-    publish.insert("sha256", tried["sha256"].as_str());
-    match db.write(&[Change::operation("publish", publish)], &WriteOptions::new()) {
+    match db.write(&[publish.sha256(tried.sha256).into()], &WriteOptions::new()) {
         Ok(saved) => {
             let done = saved.content.unwrap_or_default();
-            let done: Value = serde_json::from_str(done.first().ok_or("no result")?.as_str())?;
-            println!("version {}", done["version"]);
+            let done = Published::try_from(done.first().ok_or("published, without a result")?)?;
+            println!("version {}", done.version.ok_or("published, without a version")?);
         }
         Err(error) if error.kind() == Kind::UnknownOutcome => {
             return Err("Published or not: ask for the versions first.".into());
@@ -619,6 +646,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   means: the whole write is saved. Do not send it again.
 - `expected` of `publish` is the version that visitors see, and null before the first one. Here null is a value, and
   not a comparison that got lost.
+- `expected` of `set_type`, `delete_type`, `set_settings` and `delete_settings` is the `sha256` that you read. For
+  something new, leave it out or give null.
+- `remove` of `publish` takes documents off the site and keeps their drafts. **A removed page is not secret**, because
+  an earlier version still has it. `still_in` in the dry run names these versions, but looks only at the last 20. Only
+  `erase_version` removes a version for ever.
+- **Never take the `version` for a question from the address of a visitor.** Else each visitor can read removed pages.
 - `seen` is the `revision` that you read. When somebody changed the same block after it, the error is
   `Kind::RecordChanged`, and nothing is saved.
 
