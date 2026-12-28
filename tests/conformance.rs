@@ -17,7 +17,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use common::real::RealServer;
+use common::real::{Person, RealServer};
 use common::{Reply, Request, SAVED, Server, TOKEN};
 use honkdb::{
     AddedField, Change, Client, Decimal, Error, ExpectedFile, FileHash, FilePlace, HistoryRequest,
@@ -29,7 +29,7 @@ use serde_json::value::RawValue;
 use serde_json::{Value as Json, json};
 
 /// The version of the cases that this file knows.
-const VERSION: &str = "1.20";
+const VERSION: &str = "1.26";
 
 /// The header with the key of a write.
 const KEY: &str = "Idempotency-Key";
@@ -55,6 +55,7 @@ const OWN_COMPARISON: &str =
 const OWN_BLANK: &str = "the client refuses an empty part of a note or a recall before it sends it";
 const OWN_ROWS: &str = "the client refuses `max_rows` for an export before it sends it";
 const OWN_VERSION: &str = "the client refuses to delete a note without its version";
+const NO_MEMBER: &str = "the client has no part for this member yet";
 const NO_NULL: &str = "a caller leaves a part out, and cannot send null in its place";
 const NUMBER_ID: &str = "an id is an integer here, so it cannot have a zero in front";
 const NO_KEY: &str = "the client makes its own Idempotency-Key";
@@ -168,6 +169,23 @@ const SKIPPED: &[(&str, &str, &[&str])] = &[
     ("memory", OWN_VERSION, &["memory: delete needs the version"]),
     ("memory", NO_NULL, &["memory: null is a missing member"]),
     ("memory", OWN_JSON, &["memory: an unknown member of a recall"]),
+    (
+        "memory",
+        NO_MEMBER,
+        &[
+            "memory: the note of one record",
+            "memory: a hidden record",
+            "memory: a record without its collection",
+            "memory: the way from a record",
+            "memory: the way of a question",
+            "memory: one note by its id",
+            "memory: a role gets no hidden note by its id",
+            "memory: a question finds a note without a common word",
+            "memory: a role gets no note about a hidden record",
+            "memory: the records that it cites",
+            "memory: a role gets only the records that it can read",
+        ],
+    ),
     ("pattern", OWN_JSON, &["an unknown member"]),
     ("pattern", ALWAYS_TOKEN, &["no token"]),
     // tests/write_keys.rs and tests/rename_server.rs test these with a key of the client.
@@ -180,7 +198,6 @@ const SKIPPED: &[(&str, &str, &[&str])] = &[
             "rename: another write with its key",
             "rename: the write from before still has its answer",
             "rename: the write from before without the right",
-            "rename: the write from before without the role",
         ],
     ),
     ("repeat", NO_KEY, &["a load with the key", "a load", "the same load again"]),
@@ -288,7 +305,19 @@ const SKIPPED: &[(&str, &str, &[&str])] = &[
         OWN_TOKEN,
         &["a token in the address", "a token in a cookie", "another scheme", "two tokens"],
     ),
-    ("tokens", NO_CALL, &["write cannot read the metrics"]),
+    (
+        "tokens",
+        NO_CALL,
+        &[
+            "write cannot read the metrics",
+            "an app cannot sign",
+            "write cannot see the users",
+            "an admin cannot add a user without a signature",
+            "new keys need a signature",
+            "a wrong one-time password",
+        ],
+    ),
+    ("tokens", OWN_HEADERS, &["a wrong signature"]),
     (
         "values",
         OWN_TYPE,
@@ -317,14 +346,15 @@ const WITHOUT_KEY: &[(&str, &str)] = &[
     ("add_fields", "add fields: a fill"),
     ("rename", "rename: a field, and a record with the new name"),
     ("rename", "rename: a write before the next renames"),
-    ("rename", "rename: a new write without the role"),
 ];
 
 /// Cases that run, but whose answer must be the same as that of a case in [`SKIPPED`]. The rest is checked.
 const NOT_COMPARED: &[(&str, &str)] = &[("tokens", "a wrong token")];
 
-const MEMBERS: [&str; 10] =
-    ["name", "method", "path", "token", "json", "parts", "headers", "raw", "times", "answer"];
+const MEMBERS: [&str; 11] = [
+    "name", "method", "path", "token", "signed", "json", "parts", "headers", "raw", "times",
+    "answer",
+];
 const ANSWER_MEMBERS: [&str; 8] =
     ["status", "code", "json", "has", "lacks", "headers", "text", "same_as"];
 
@@ -1237,35 +1267,50 @@ fn without_id(case: &Json, seen: &Seen) -> Seen {
     seen
 }
 
-/// A server with the data of `setup.json`, and one client for each token.
+/// A server with the data of `setup.json`, and one client for each token. The people can sign.
 struct Shop {
     clients: HashMap<String, Client>,
+    people: HashMap<String, Person>,
     server: RealServer,
 }
 
 impl Shop {
     fn start(options: &[Json], more: &[Json]) -> Self {
         let setup = read_json("setup.json");
-        let server = RealServer::start_with("new", |serve, _| {
+        for member in setup.as_object().unwrap().keys() {
+            let known = ["changes", "knowledge", "options", "people", "tokens"];
+            assert!(known.contains(&&**member), "setup.json: unknown {member}");
+        }
+        let changes = [list(&setup["changes"]), more].concat().into();
+        let server = RealServer::start_after("new", Some(&changes), |serve, _| {
             for option in list(&setup["options"]).iter().chain(options) {
                 serve.arg(option.as_str().unwrap());
             }
         });
-        let client = |name: &str, role: &str| {
-            Client::new(&server.url(), &server.named_token(name, role)).unwrap()
-        };
-        let changes: Vec<Change> = list(&setup["changes"]).iter().chain(more).map(change).collect();
-        client("owner", "admin").write(&changes, &WriteOptions::new()).unwrap();
-        // The role of a token must be there before the token.
-        let tokens = setup["tokens"].as_object().unwrap();
-        let clients = tokens
-            .iter()
-            .map(|(name, role)| (name.clone(), client(name, role.as_str().unwrap())))
-            .collect();
-        Shop { clients, server }
+        let (mut clients, mut people) = (HashMap::new(), HashMap::new());
+        for (name, role) in setup["tokens"].as_object().unwrap() {
+            let role = role.as_str().unwrap();
+            let knowledge = setup["knowledge"][name].as_str().unwrap_or("none");
+            let token = if list(&setup["people"]).iter().any(|person| person == name) {
+                let person = server.person(name, role, knowledge);
+                let token = person.token.clone();
+                people.insert(name.clone(), person);
+                token
+            } else {
+                server.add_user(name, role, knowledge, &[])
+            };
+            clients.insert(name.clone(), Client::new(&server.url(), &token).unwrap());
+        }
+        Shop { clients, people, server }
     }
 
     fn send(&self, case: &Json) -> Seen {
+        if case["signed"] == true {
+            // The client cannot sign, but later cases need the change.
+            let person = &self.people[case["token"].as_str().unwrap()];
+            let (status, body) = person.send(case["path"].as_str().unwrap(), &case["json"]);
+            return Seen { status, body };
+        }
         let mut db = match case["token"].as_str() {
             Some(name) => self.clients[name].clone(),
             None => Client::new(&self.server.url(), given_token(case)).unwrap(),
@@ -1434,7 +1479,8 @@ fn the_client_sends_each_case_as_it_is() {
     let server = Server::start(|request| Reply::error(request, 400, "a_test"));
     let mut count = 0;
     for file in FILES {
-        for case in cases_to_run(file, &read_json(&format!("{file}.json"))) {
+        let cases = cases_to_run(file, &read_json(&format!("{file}.json")));
+        for case in cases.into_iter().filter(|case| case["signed"] != true) {
             let token = if case["token"].is_string() { TOKEN } else { given_token(&case) };
             let db = Client::new(&server.url(), token).unwrap();
             let error = send(&db, &case).unwrap_err();
@@ -1547,8 +1593,18 @@ fn operations() -> BTreeMap<(String, String), bool> {
 #[test]
 fn the_client_repeats_exactly_the_reads_of_the_contract() {
     // Operations without a call in this client. A new one in the contract must come here or into the client.
-    let no_call =
-        [("GET", "/metrics"), ("GET", "/v1/rules"), ("GET", "/v1/views"), ("POST", "/v1/views")];
+    let no_call = [
+        ("GET", "/metrics"),
+        ("GET", "/v1/rules"),
+        ("GET", "/v1/users"),
+        ("GET", "/v1/views"),
+        ("POST", "/v1/content"),
+        ("POST", "/v1/join"),
+        ("POST", "/v1/renew"),
+        ("POST", "/v1/sign"),
+        ("POST", "/v1/users"),
+        ("POST", "/v1/views"),
+    ];
     let place = FilePlace::new("things", 1, "scan");
     let changes = [Change::delete("things", 1)];
     let none = WriteOptions::new();

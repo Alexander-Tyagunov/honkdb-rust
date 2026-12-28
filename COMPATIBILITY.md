@@ -16,14 +16,15 @@ The last complete run of the tests was with this version of HonkDB:
 
 | | |
 | --- | --- |
-| Commit | `b0c29fa6c58fc97d7e1694cb4d31db240a5a5c0a3e8b3eeaa7f5e5a4679e13a0` |
+| Commit | `0b3d48dad8311a0af79af78004641af5276a948796ba4181f2dfb8cfe4fa3041` |
 | Version | 0.2.0 |
-| SHA-256 of the program for the tests | `fbad50de08f0a7a4fbc8f39688a2f8168ad89ceb9857839f86647b834d04223d`, a debug build for Linux |
-| Shared cases of the API | 1.20, from the same commit |
+| SHA-256 of the program for the tests | `5d219b353fa64276f22cdd83ad4a8ae1cd180051ea0278a25d821def11dfc77b`, a debug build for Linux |
+| Shared cases of the API | 1.26, from the same commit |
 
-`conformance/` has an unchanged copy of the shared cases 1.20 and of `openapi.yaml`, from the commit
-`b0c29fa6c58fc97d7e1694cb4d31db240a5a5c0a3e8b3eeaa7f5e5a4679e13a0`. `tests/conformance.rs` runs 427 of the 594 cases. It
-lists each of the others with the reason, for example because the client writes the header itself.
+`conformance/` has an unchanged copy of the shared cases 1.26 and of `openapi.yaml`, from the commit
+`0b3d48dad8311a0af79af78004641af5276a948796ba4181f2dfb8cfe4fa3041`. `tests/conformance.rs` runs 437 of the 620 cases. Six
+of them need the signature of a person, and the test sends these without the client. It lists each of the others with
+the reason, for example because the client writes the header itself.
 
 ### New fields and hashes of files
 
@@ -64,6 +65,13 @@ without it refuses the calls, and `ServerInfo::memory` is false.
 The client refuses an empty part of a note, null in its place, a vector without a model or a number, and `forget`
 without a version, before it sends them. `OWN_BLANK` and `OWN_VERSION` in `tests/conformance.rs` have the names of these
 shared cases.
+
+The client does not have `record`, `ids` and `steps` of a recall yet, and does not show `record` and `cites` of a note.
+`NO_MEMBER` has the names of these cases.
+
+### Content of a website
+
+A write can have the operations for it. The client has no call for the address `/v1/content` yet.
 
 ### Export and load
 
@@ -151,7 +159,7 @@ these two crates.
 
 ## Tested
 
-On 2026-12-27, all tests passed on Linux with an x86-64 processor, with Rust 1.100.1 and the version of HonkDB in the
+On 2026-12-28, all tests passed on Linux with an x86-64 processor, with Rust 1.100.1 and the version of HonkDB in the
 first table. This included the tests with a real server, the shared cases that this client can run, and the examples.
 The version before [agent memory](#agent-memory), which has [other names](#other-names), also passed `scripts/check.sh`
 on macOS with an ARM processor and Rust 1.88.0, with HonkDB at the commit

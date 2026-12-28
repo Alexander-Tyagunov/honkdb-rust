@@ -41,3 +41,5 @@
 - `try_pattern` explains a pattern, and tries it on texts and on the values of a field.
 - Notes of the agent memory can have `links` to other notes, and `Vector` finds notes with the numbers of your own
   model.
+- The client knows the codes `already_used`, `role_in_use` and `wrong_signature` of HonkDB. A write with one of them
+  saved nothing.

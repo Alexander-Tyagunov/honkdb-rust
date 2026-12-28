@@ -30,6 +30,7 @@ const FIRST_DELAY: Duration = Duration::from_millis(200);
 /// With these codes, the contract says that a write saved nothing. A server can have newer codes, and one of them
 /// could mean that the write is saved and only its result is missing, as [`ANSWER_UNAVAILABLE`] does.
 const NOTHING_SAVED: &[&str] = &[
+    "already_used",
     "backup_running",
     "broken_link",
     "busy",
@@ -61,6 +62,7 @@ const NOTHING_SAVED: &[&str] = &[
     "request_too_large",
     "required",
     "result_too_large",
+    "role_in_use",
     "roles_can_use",
     "same_name",
     "too_many_renames",
@@ -68,6 +70,7 @@ const NOTHING_SAVED: &[&str] = &[
     "unknown_name",
     "write_too_large",
     "wrong_host",
+    "wrong_signature",
 ];
 /// An earlier try with the same key saved the write.
 const ANSWER_UNAVAILABLE: &str = "saved_answer_unavailable";

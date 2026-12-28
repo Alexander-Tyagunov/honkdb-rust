@@ -22,7 +22,7 @@
   {"name": "two keys", "raw": true, "path": "/v1/write", "token": "write", "headers": [["Idempotency-Key", "conformance-test-key-04"], ["Idempotency-Key", "conformance-test-key-05"]], "json": {"changes": []}, "answer": {"status": 400, "code": "invalid_request"}},
   {"name": "a key for a query", "path": "/v1/query", "token": "read", "headers": [["Idempotency-Key", "conformance-test-key-06"]], "json": {"query": "products"}, "answer": {"status": 400, "code": "invalid_request"}},
   {"name": "a key without a token", "path": "/v1/write", "headers": [["Idempotency-Key", "conformance-test-key-01"]], "json": {"changes": []}, "answer": {"status": 401, "code": "unauthorized"}},
-  {"name": "a new role", "path": "/v1/write", "token": "admin", "json": {"changes": [{"op": "set_roles", "roles": [{"name": "own", "rule": "read orders"}]}]}, "answer": {"status": 200}},
+  {"name": "a new role", "path": "/v1/write", "token": "admin", "signed": true, "json": {"changes": [{"op": "set_roles", "roles": [{"name": "own", "rule": "read orders"}]}]}, "answer": {"status": 200}},
   {"name": "a new key without the right", "path": "/v1/write", "token": "anna", "headers": [["Idempotency-Key", "conformance-test-key-07"]], "json": {"changes": [{"op": "insert", "collection": "orders", "record": {"owner": "anna", "status": "paid"}}]}, "answer": {"status": 403, "code": "not_allowed"}},
   {"name": "the old key without the right", "path": "/v1/write", "token": "anna", "headers": [["Idempotency-Key", "conformance-test-key-01"]], "json": {"changes": [{"op": "insert", "collection": "orders", "record": {"owner": "anna", "status": "paid"}}]}, "answer": {"status": 409, "code": "saved_answer_unavailable", "headers": {"honk-replayed": null}}}
 ]}

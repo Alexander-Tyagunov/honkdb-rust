@@ -77,8 +77,9 @@ Only the `message` of an error can be different: the one of the server has no va
 
 ## Before the cases
 
-[setup.json](setup.json) is the start of each file: `options` for `honk serve`, the `changes` that a token
-with the role `admin` writes, and `tokens` with their roles. A file can add its own `options`. A file with
+[setup.json](setup.json) is the start of each file: `options` for `honk serve`, the `changes` that the
+owner of the file makes before the server starts, with `honk schema apply`, `tokens` with their roles, `people` with the names of the tokens
+that belong to a person, and `knowledge` with the right of a token to the notes of agents. A person joins with a one-time password. A file can add its own `options`. A file with
 `other` needs a second server: its database gets these changes too, and **each case must give the same answer
 on both**. That shows that hidden data changes nothing. Do not compare `Date`, `Honk-Request-Id` and the `version` of
 `/v1/schema`: for a token with a role of the database, each server has another version.
@@ -98,6 +99,7 @@ The cases of a file run in their order on one database.
 | `json` | the body |
 | `parts` | the body as text, from strings and `{"repeat": "x", "times": 9}`. For bodies that a JSON library does not write |
 | `headers` | a list of names and values. `$PORT` and `$TOKEN(name)` in a value or in the path get replaced. A `Host` here replaces the one of the client, and `null` leaves it out |
+| `signed` | `true` when the person of the token signs the request, see [the contract](../../docs/api/README.md#a-signature). An SDK that cannot sign makes the same change with `honk schema apply` on another path, or leaves the file out from here |
 | `raw` | `true` when a usual HTTP library cannot send this request. An SDK leaves the case out |
 | `times` | send it this many times, and look at the last answer |
 | `answer` | what must come back |
