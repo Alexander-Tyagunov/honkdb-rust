@@ -28,8 +28,12 @@ when several programs or computers share the data.
 
 ## Install
 
-[honkdb.com/sdk/rust](https://honkdb.com/sdk/rust) has the command for a release. To use the source code, get it
-beside your project. Then run the second command in the folder of your project:
+```bash
+cargo add honkdb
+```
+
+The package is on [crates.io](https://crates.io/crates/honkdb). To use the source code instead, get it beside your
+project. Then run the second command in the folder of your project:
 
 ```bash
 git clone https://github.com/Alexander-Tyagunov/honkdb-rust.git
