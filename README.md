@@ -14,6 +14,7 @@
 </p>
 
 <p align="center">
+  <a href="https://crates.io/crates/honkdb"><img src="https://img.shields.io/crates/v/honkdb?label=crates.io&color=2f8f5b" alt="The version on crates.io"></a>
   <a href="#compatibility"><img src="https://img.shields.io/badge/state-before%201.0-d98a1f" alt="State: before version 1.0"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/licence-Apache%202.0-3f70f2" alt="Licence: Apache 2.0"></a>
   <a href="#compatibility"><img src="https://img.shields.io/badge/Rust-1.85%20or%20later-9c6b43" alt="Rust 1.85 or later"></a>
@@ -28,8 +29,12 @@ when several programs or computers share the data.
 
 ## Install
 
-[honkdb.com/sdk/rust](https://honkdb.com/sdk/rust) has the command for a release. To use the source code, get it
-beside your project. Then run the second command in the folder of your project:
+```bash
+cargo add honkdb
+```
+
+The package is on [crates.io](https://crates.io/crates/honkdb). To use the source code instead, get it beside your
+project. Then run the second command in the folder of your project:
 
 ```bash
 git clone https://github.com/Alexander-Tyagunov/honkdb-rust.git
