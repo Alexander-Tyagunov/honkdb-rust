@@ -12,7 +12,7 @@ use crate::scan::{self, Clock, Names, Walker};
 const MAX_ANSWER_DEPTH: usize = 131;
 
 /// The names that the client reads in an answer.
-const API_NAMES: [&str; 122] = [
+const API_NAMES: [&str; 128] = [
     "about",
     "access",
     "added_fields",
@@ -30,6 +30,7 @@ const API_NAMES: [&str; 122] = [
     "changes",
     "checks",
     "choices",
+    "cites",
     "code",
     "collection",
     "collections",
@@ -38,6 +39,7 @@ const API_NAMES: [&str; 122] = [
     "committed",
     "computed",
     "condition",
+    "content",
     "count",
     "created",
     "cut",
@@ -60,6 +62,7 @@ const API_NAMES: [&str; 122] = [
     "file",
     "filled",
     "fits",
+    "from",
     "from_others",
     "hint",
     "history",
@@ -78,6 +81,7 @@ const API_NAMES: [&str; 122] = [
     "message",
     "more",
     "name",
+    "next",
     "note",
     "notes",
     "older_versions",
@@ -105,6 +109,7 @@ const API_NAMES: [&str; 122] = [
     "schema",
     "schema_changes",
     "schema_kept",
+    "score",
     "second_links",
     "seconds",
     "sha256",
@@ -114,6 +119,7 @@ const API_NAMES: [&str; 122] = [
     "start",
     "states",
     "stats",
+    "steps",
     "stops_at",
     "target",
     "text",
@@ -240,6 +246,15 @@ impl<'a> Object<'a> {
     /// Tells if the member is there, also when it is null.
     pub fn has(&self, name: &str) -> bool {
         self.0.iter().any(|(known, _)| *known == name)
+    }
+
+    /// Is [`Object::optional`] for a member whose null has no meaning, so that it is a wrong answer.
+    pub fn maybe<T>(
+        &self,
+        name: &str,
+        read: impl FnOnce(&Self, &str) -> Option<T>,
+    ) -> Option<Option<T>> {
+        if self.has(name) { read(self, name).map(Some) } else { Some(None) }
     }
 
     /// Reads a member that the server can leave out, with one of the functions below. A missing member gives

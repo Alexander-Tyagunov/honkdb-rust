@@ -92,6 +92,19 @@ impl NewNote {
         self.set("links", Value::List(ids))
     }
 
+    /// Sets the record that the note is about, in the collection of [`NewNote::about`]. Each record can have its own note
+    /// with the same topic. A client that cannot read the record does not see the note. An id below 1 is not sent.
+    pub fn record(self, id: i64) -> Self {
+        self.set("record", id)
+    }
+
+    /// Names the records that show why the note is true, such as `orders/17`. The server permits at most 8.
+    pub fn cites<T: Into<String>>(self, records: impl IntoIterator<Item = T>) -> Self {
+        let records: Vec<Value> =
+            records.into_iter().map(|record| Value::String(record.into())).collect();
+        self.set("cites", Value::List(records))
+    }
+
     /// Adds a vector for the content, so that [`Recall::vector`] finds the note.
     pub fn vector(self, vector: Vector) -> Self {
         self.set("vector", Value::Record(vector.args))
@@ -262,6 +275,24 @@ impl Recall {
         self.set("vector", Value::Record(vector.args))
     }
 
+    /// Starts at this record of the collection of [`Recall::about`]. The answer has its notes, those of the records that
+    /// it links to, those of its collection, and then those of the complete database. An id below 1 is not sent.
+    pub fn record(self, id: i64) -> Self {
+        self.set("record", id)
+    }
+
+    /// Selects only the notes with these ids, for example the [`Note::links`] of another one. The server permits at most
+    /// 50. An id that this client cannot get is no error. The client refuses an empty list.
+    pub fn ids(self, ids: impl IntoIterator<Item = i64>) -> Self {
+        let ids: Vec<Value> = ids.into_iter().map(Value::Int).collect();
+        self.set("ids", Value::List(ids))
+    }
+
+    /// With true, the answer tells in [`RecallResult::steps`] how the server came to each note.
+    pub fn steps(self, has_steps: bool) -> Self {
+        self.set("steps", has_steps)
+    }
+
     pub(crate) fn body(&self) -> Result<String, Error> {
         let mut body = String::new();
         let mut request = ObjectWriter::start(&mut body);
@@ -273,6 +304,15 @@ impl Recall {
             }
             if request::is_empty_vector(value) {
                 return Err(Error::refuse(request::EMPTY_VECTOR));
+            }
+            if name == "record" && !request::is_id(value) {
+                return Err(Error::refuse(request::WRONG_RECORD));
+            }
+            let is_wrong_list = |value: &Value| matches!(value, Value::List(ids) if ids.is_empty() || !ids.iter().all(request::is_id));
+            if name == "ids" && is_wrong_list(value) {
+                return Err(Error::refuse(
+                    "`ids` must have at least one id, each more than 0, nothing was sent",
+                ));
             }
             value.write(request.name(name), 1)?;
         }
@@ -299,6 +339,8 @@ pub struct RecallResult {
     /// The number of notes from clients with a role of the database that the server left out, see
     /// [`Recall::from_others`]. For a token with such a role it is always 0, which does not mean that there are none.
     pub from_others: i64,
+    /// How the server came to the notes, after [`Recall::steps`]. Otherwise it is empty.
+    pub steps: Vec<RecallStep>,
     /// Finds the call in the log of the server.
     pub request_id: Option<String>,
 }
@@ -307,6 +349,31 @@ pub struct RecallResult {
 impl fmt::Debug for RecallResult {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "RecallResult({} notes, {} more)", self.notes.len(), self.more)
+    }
+}
+
+/// One step of a recall. It is about a record or about a note, which can be one that is not in the answer.
+#[derive(Clone, PartialEq)]
+#[non_exhaustive]
+pub struct RecallStep {
+    /// The id of the note, or `None` for a record.
+    pub note: Option<i64>,
+    /// The record, such as `customers/3`, or `None` for a note.
+    pub record: Option<String>,
+    /// How the server came here: `start`, `data` for a link field, `about` for a note about a record or a collection,
+    /// `words`, `meaning`, or `link` for a link between two notes. A newer server can have others.
+    pub by: String,
+    /// The place of the step before, in the same list. It is always an earlier one, so a program that goes back comes to
+    /// an end.
+    pub from: Option<usize>,
+    /// How well the note fits. Compare it only with others of the same answer.
+    pub score: Option<f64>,
+}
+
+/// Hides the record.
+impl fmt::Debug for RecallStep {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "RecallStep(by {:?})", self.by)
     }
 }
 
@@ -348,6 +415,10 @@ pub struct Note {
     pub until: Option<Until>,
     /// The ids of other notes that this one links to.
     pub links: Vec<i64>,
+    /// The id of the record that the note is about, in the collection `about`.
+    pub record: Option<i64>,
+    /// The records that show why the note is true, such as `orders/17`. It has only those that this client can read.
+    pub cites: Vec<String>,
 }
 
 /// Hides the texts and who saved the note.
@@ -411,8 +482,35 @@ pub(crate) fn read_recall(body: &Body, request_id: Option<String>) -> Option<Rec
         notes: json::limited_list(answer.get("notes"), MAX_ENTRIES, "entries", read_note)?,
         more: answer.count("more")?,
         from_others: answer.count("from_others")?,
+        steps: answer.maybe("steps", read_steps)?.unwrap_or_default(),
         request_id,
     })
+}
+
+fn read_steps(answer: &Object<'_>, name: &str) -> Option<Vec<RecallStep>> {
+    let mut place = 0;
+    json::limited_list(answer.get(name), MAX_ENTRIES, "entries", |raw| {
+        let step = read_step(raw, place);
+        place += 1;
+        step
+    })
+}
+
+fn read_step(raw: Raw<'_>, place: usize) -> Option<RecallStep> {
+    let read = json::read_object(raw, &[])?;
+    let step = RecallStep {
+        note: read.maybe("note", |read, name| read_id(read.get(name)?))?,
+        record: read
+            .maybe("record", |read, name| read.text(name).filter(|record| !record.is_empty()))?,
+        by: read.text("by")?,
+        from: read.maybe("from", |read, name| {
+            read.count(name)?.try_into().ok().filter(|from| *from < place)
+        })?,
+        score: read.maybe("score", |read, name| {
+            read.get(name)?.text.parse().ok().filter(|score: &f64| score.is_finite())
+        })?,
+    };
+    (step.note.is_some() != step.record.is_some()).then_some(step)
 }
 
 fn read_note(raw: Raw<'_>) -> Option<Note> {
@@ -436,6 +534,13 @@ fn read_note(raw: Raw<'_>) -> Option<Note> {
         until: read.optional("until", |read, name| Until::read(&read.text(name)?))?,
         links: read
             .optional("links", |read, name| json::list(read.get(name), MAX_ENTRIES, read_id))?
+            .unwrap_or_default(),
+        record: read.maybe("record", |read, name| read_id(read.get(name)?))?,
+        cites: read
+            .maybe("cites", |read, name| {
+                let text = |raw: Raw<'_>| raw.read_text().map(Into::into);
+                json::list(read.get(name), MAX_ENTRIES, text)
+            })?
             .unwrap_or_default(),
     })
 }

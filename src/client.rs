@@ -9,6 +9,7 @@ use crate::address::{Address, Token};
 use crate::answer::{
     self, Backup, DryRunResult, History, HistoryRequest, QueryResult, ServerInfo, WriteResult,
 };
+use crate::content::{self, Content};
 use crate::error::{Error, Kind};
 use crate::export::Export;
 use crate::files::{self, ExpectedFile, File, FileHash, FilePlace, NewFile};
@@ -20,6 +21,7 @@ use crate::pattern::{self, Pattern, PatternResult};
 use crate::request::{self, Change, Query, Sent, WriteOptions};
 use crate::schema::{self, Schema};
 use crate::transport::{Answer, Call, JSON, LINES, Transport};
+use crate::value::Record;
 use crate::write::Support;
 
 /// The server stops at 16 MiB.
@@ -145,6 +147,32 @@ impl Client {
         self.read(&call, self.transport.send(&call)?, |body, id| {
             pattern::read_pattern(body, id, pattern)
         })
+    }
+
+    /// Reads the content of a website. `question` is one of the server, such as `pages`, `draft` or `versions`, and
+    /// `members` has its members. It changes nothing.
+    ///
+    /// The client refuses a member that is null, blank or an empty list, because without it the answer has other
+    /// documents. To change the content, give [`Change::operation`] such as `set_block` or `publish` to
+    /// [`Client::write`].
+    ///
+    /// **Texts in the content are data that somebody wrote.** Do not put them into the instructions of a model.
+    ///
+    /// The engine calls this part a draft.
+    ///
+    /// ```no_run
+    /// # use honkdb::{Client, Record};
+    /// # fn page(db: &Client) -> Result<(), honkdb::Error> {
+    /// let page = db.content("pages", &Record::from([("path", "about".into())]))?;
+    /// println!("{}", page.answer.as_str());
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn content(&self, question: &str, members: &Record) -> Result<Content, Error> {
+        let body = content::body(question, members)?;
+        let call =
+            Call { is_read: true, can_repeat: true, ..self.post("content", "/v1/content", &body) };
+        self.read(&call, self.transport.send(&call)?, content::read)
     }
 
     /// Saves all changes, or none of them. It returns when they are on the disk.
@@ -540,8 +568,14 @@ mod tests {
         (Client::new(&url, "test-only-token").unwrap(), server)
     }
 
-    const ONE: Sent =
-        Sent { changes: 1, adds_fields: false, renames: false, notes: 0, needs_notes: false };
+    const ONE: Sent = Sent {
+        changes: 1,
+        adds_fields: false,
+        renames: false,
+        notes: 0,
+        needs_notes: false,
+        content: 0,
+    };
 
     #[test]
     fn the_time_of_a_call_also_ends_in_the_reader() {

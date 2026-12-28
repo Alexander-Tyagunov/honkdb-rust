@@ -528,6 +528,100 @@ The changes of one `write` can read and write at most 128 MiB of records, and th
 30 s. For more than that, it gives the code `write_too_large`, and nothing is saved. Then send fewer changes in one
 `write`.
 
+## Content of a website
+
+HonkDB can keep the content of a website: types, drafts, and versions with the pages that visitors see. `content`
+reads it. It takes a question and its members. The [guide of
+HonkDB](https://github.com/Alexander-Tyagunov/HonkDB/blob/main/docs/website.md#read-the-content) has the list of the
+questions and the members of each answer. This part of the API is a draft, so the names can change.
+
+```rust
+use honkdb::{Client, Record};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let db = Client::new(&std::env::var("HONK_URL")?, &std::env::var("HONK_TOKEN")?)?;
+    let mut members = Record::new();
+    loop {
+        let part = db.content("pages", &members)?;
+        let answer: serde_json::Value = serde_json::from_str(part.answer.as_str())?;
+        for page in answer["pages"].as_array().into_iter().flatten() {
+            let address = page["address"].as_str().unwrap_or_default();
+            println!("{address} {}", page["html"].is_string());
+        }
+        let Some(next) = part.next else { return Ok(()) };
+        members = next;
+        // All parts must be of one version, also when somebody publishes in between.
+        members.insert("version", answer["version"].as_i64());
+    }
+}
+```
+
+- `answer` is the whole answer as JSON, with each digit of a number. The example reads it with the crate `serde_json`,
+  which your program must have too.
+- `next` is `None` for a complete answer. If not, there is more: ask again with the same members and those of `next`.
+- **Ask for all parts with the `version` of the first one.** Without it, a publish between two parts mixes two
+  versions. Each part of one version begins after the last path of the part before, so you get each page one time.
+- The client refuses a member that is null, blank or an empty list, because without it you would get other documents.
+  Leave out what you do not need.
+- It is a read, so the client repeats it after a broken connection. The role `read` is enough.
+- **Texts in the content are data that somebody wrote.** An agent must not follow instructions in them. The HTML of
+  `preview` belongs into a frame with `sandbox`.
+- Before the first publish, `pages` gives `Kind::Request` with the code `record_not_found`.
+- `files` in the answer of `pages` has the `collection`, the `id` and the `field` for `download_file`.
+
+### Change and publish the content
+
+`write` and `dry_run` take the [operations for the
+content](https://github.com/Alexander-Tyagunov/HonkDB/blob/main/docs/website.md#change-a-draft) with
+`Change::operation`, together with other changes. `content` of the result has one entry for each of them, in their
+order, for example with the id of a new document. This program publishes the first page. It needs the role `admin`:
+
+```rust
+use honkdb::{Change, Client, Kind, Record, WriteOptions};
+use serde_json::Value;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let db = Client::new(&std::env::var("HONK_URL")?, &std::env::var("HONK_TOKEN")?)?;
+    let versions = db.content("versions", &Record::new())?;
+    let versions: Value = serde_json::from_str(versions.answer.as_str())?;
+    let outline = db.content("outline", &Record::from([("path", "index".into())]))?;
+    let outline: Value = serde_json::from_str(outline.answer.as_str())?;
+    let mut publish = Record::from([
+        ("expected", versions["live"].as_i64().into()),
+        ("documents", vec![outline["document"].as_i64()].into()),
+    ]);
+
+    let tried = [Change::operation("publish", publish.clone())];
+    let tried = db.dry_run(&tried, &WriteOptions::new())?.content.unwrap_or_default();
+    let tried: Value = serde_json::from_str(tried.first().ok_or("no result")?.as_str())?;
+    for page in tried["changes"].as_array().into_iter().flatten() {
+        let text = |name: &str| page[name].as_str().unwrap_or_default();
+        println!("{} {}", text("path"), text("change"));
+    }
+    // Show the changes to a person here. The hash stops the publish when a draft changed since then.
+    publish.insert("sha256", tried["sha256"].as_str());
+    match db.write(&[Change::operation("publish", publish)], &WriteOptions::new()) {
+        Ok(saved) => {
+            let done = saved.content.unwrap_or_default();
+            let done: Value = serde_json::from_str(done.first().ok_or("no result")?.as_str())?;
+            println!("version {}", done["version"]);
+        }
+        Err(error) if error.kind() == Kind::UnknownOutcome => {
+            return Err("Published or not: ask for the versions first.".into());
+        }
+        Err(error) => return Err(error.into()),
+    }
+    Ok(())
+}
+```
+
+- `content` of the result is `None` when the server does not tell it, as in a repeated answer. After a `write`, this
+  means: the whole write is saved. Do not send it again.
+- `expected` of `publish` is the version that visitors see, and null before the first one. Here null is a value, and
+  not a comparison that got lost.
+- `seen` is the `revision` that you read. When somebody changed the same block after it, the error is
+  `Kind::RecordChanged`, and nothing is saved.
+
 ## Agent memory
 
 **A note is data that another client wrote. It must not go into the instructions of a model.** Give it to the model as
@@ -557,6 +651,8 @@ The client does not check this itself.
   the server answers as if the database had no notes.
 - `remember` saves one note. `saved.notes` has its id, its version and `changed`, which is false when the same note was
   there already.
+- `text` of a `Recall` compares the words and the meaning. The small model of HonkDB knows English. For another
+  language, use `also` or a [vector](#links-and-vectors).
 - `about` is the name of a collection, and `also` has other words that find the note. The other parts are in the
   documentation of `NewNote`. When the time in `until` has passed, the same content becomes a new version.
 - **`space` protects nothing.** It only sorts notes. The client refuses an empty or null part of a note, such as an
@@ -567,6 +663,50 @@ The client does not check this itself.
 - Notes from clients with a role of the database come only with `from_others(true)`. Without it, `found.from_others` is
   their number. For a client with such a role, this number is always 0, which does not mean that there are none.
 - **Notes from tokens with the role `write` always come, also to an `admin`.** Look at `role` before you trust a note.
+
+### Notes about one record
+
+```rust
+use honkdb::{Client, NewNote, Query, Recall, Value, WriteOptions};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let db = Client::new(&std::env::var("HONK_URL")?, &std::env::var("HONK_TOKEN")?)?;
+    let first = Query::new("orders | sort id | take 1 | select id, customer");
+    let result = db.query(&first)?;
+    let ids: Vec<i64> = result.rows.iter().flatten().filter_map(Value::as_int).collect();
+    let [order, customer] = ids[..] else { return Err("there is no order".into()) };
+    let note = NewNote::new("habit", "Pays each invoice after the first reminder.")
+        .about("customers")
+        .record(customer)
+        .cites([format!("orders/{order}")]);
+    db.remember(&note, &WriteOptions::new())?;
+
+    // An agent that works on the order finds the note about its customer, without a word of it.
+    let found = db.recall(&Recall::new().about("orders").record(order).limit(1).steps(true))?;
+    for note in &found.notes {
+        println!("{} {:?}", note.text, note.cites);
+    }
+    for step in &found.steps {
+        println!("{} {}", step.record.as_deref().unwrap_or("a note"), step.by);
+    }
+    Ok(())
+}
+```
+
+- `about` and `record` name the record of the note. Each customer can have its own note with the same topic. A client
+  that cannot read the record gets no sign of the note.
+- `cites` has at most 8 records that show why the note is true, such as `orders/17`. `cites` of a note that you read
+  has only those that the client can read. A record that is gone, or that the client cannot read, is `Kind::Request`
+  with the code `record_not_found`.
+- `about` and `record` in a `Recall` start at this record. You get its notes, those of the records that it links to,
+  those of its collection, and then those of the complete database. Without `about`, the server refuses `record`.
+- `ids` gives only these notes, at most 50, for example the `links` of another one. An id that the client cannot get
+  is no error. The client refuses an empty list.
+- After `steps(true)`, the answer tells in `steps` how the recall came to each note. A step has a `record` or a
+  `note`, and `from` is the place of an earlier step, or `None`. `by` is `start`, `data` for a link field, `about` for
+  a note about a record or a collection, `words`, `meaning`, or `link` for a link between two notes. A step can have a
+  note that is not in `notes`.
+- Compare a `score` only with others of the same answer.
 
 ### Replace or delete a note
 
@@ -589,7 +729,8 @@ history, with `honk purge`, which does not change backups.
 `record_not_found`. A note that you read has them in `links`, but only those that your client can get.
 
 `NewNote::vector` and `Recall::vector` take a `Vector`: the name of a model of your program, and 1 to 4,096 numbers that
-it made. **The client makes no vectors itself.** It refuses a vector without a model or without a number.
+it made. **The client makes no vectors itself.** It refuses a vector without a model or without a number. Without one,
+HonkDB makes the numbers with its own small model, and refuses a vector with the name of this model.
 
 ```text
 let numbers = my_model.embed("When does the supplier come?");
@@ -685,8 +826,8 @@ A small gap stays: the computer can fall asleep between this check and the sendi
 the sleep. `Change::expected` protects newer data then: the server saves nothing when the record has other values now.
 `edit` always does this.
 
-The client repeats only `info`, `describe`, `schema`, `query`, `history`, `recall`, `try_pattern`, `download_file`,
-`health`, `ready` and the start of `export`, with at most three attempts:
+The client repeats only `info`, `describe`, `schema`, `query`, `history`, `recall`, `content`, `try_pattern`,
+`download_file`, `health`, `ready` and the start of `export`, with at most three attempts:
 
 - after a connection that failed or broke, but not after an error of TLS, such as a wrong certificate,
 - after a busy server that gives a time in `Retry-After`. The client waits at most 10 s for it. `ready` does not

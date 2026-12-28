@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use crate::content;
 use crate::error::Error;
 use crate::json::{self, ObjectWriter, Raw};
 use crate::memory::NewNote;
@@ -243,6 +244,11 @@ pub(crate) const EMPTY_VECTOR: &str =
 pub(crate) const LABEL: &str = "ref";
 const REMEMBER: &str = "remember";
 const FORGET: &str = "forget";
+/// The operations whose `expected` is a version or a hash, and not the values of a record. Null has a meaning there.
+const EXPECTS_NO_RECORD: &[&str] = &["publish", "go_back", "set_type"];
+/// The error for [`is_id`] with the record of a note.
+pub(crate) const WRONG_RECORD: &str =
+    "the record of a note must be an id, more than 0 and without a zero in front";
 
 /// What the reader of an answer must know about the changes of its request.
 #[derive(Clone, Copy)]
@@ -254,6 +260,8 @@ pub(crate) struct Sent {
     pub notes: usize,
     /// An answer that does not tell the notes is a wrong one.
     pub needs_notes: bool,
+    /// The number of the operations that have a result in `content`.
+    pub content: usize,
 }
 
 impl Sent {
@@ -264,6 +272,10 @@ impl Sent {
             adds_fields: has(&[ADD_FIELDS]),
             notes: changes.iter().filter(|change| change.op == REMEMBER).count(),
             needs_notes: false,
+            content: changes
+                .iter()
+                .filter(|change| content::OPERATIONS.contains(&change.op.as_str()))
+                .count(),
             renames: has(&[RENAME_FIELD, RENAME_COLLECTION]),
         }
     }
@@ -506,7 +518,8 @@ impl Change {
             if name == LABEL && self.op == "insert" && is_blank(value) {
                 return Err(Error::refuse("the label of a new record is empty, nothing was sent"));
             }
-            if name == "expected" && !has_fields(value) {
+            let expects_record = !EXPECTS_NO_RECORD.contains(&self.op.as_str());
+            if name == "expected" && expects_record && !has_fields(value) {
                 return Err(Error::refuse(
                     "`expected` must be an object with at least one field, nothing was sent",
                 ));
@@ -571,6 +584,15 @@ impl Change {
         if self.op == REMEMBER && self.args.get("vector").is_some_and(is_empty_vector) {
             return Err(Error::refuse(EMPTY_VECTOR));
         }
+        if self.op == REMEMBER && self.args.get("record").is_some_and(|value| !is_id(value)) {
+            return Err(Error::refuse(WRONG_RECORD));
+        }
+        if self.op == REMEMBER && self.args.get("cites").is_some_and(|value| !has_only_texts(value))
+        {
+            return Err(Error::refuse(
+                "`cites` must be a list of records such as orders/17, nothing was sent",
+            ));
+        }
         Ok(())
     }
 }
@@ -605,6 +627,29 @@ fn is_version(value: &Value) -> bool {
     is_digits(raw) && !raw.starts_with('0') && raw.parse::<i64>().is_ok()
 }
 
+/// Tells if the JSON of a value is the id of a record, as a number or as a text.
+pub(crate) fn is_id(value: &Value) -> bool {
+    let mut raw = String::new();
+    if value.write(&mut raw, 0).is_err() {
+        return false;
+    }
+    let clock = Clock::unlimited();
+    let text = Raw::new(&raw, &clock).read_text();
+    let id = text.as_deref().unwrap_or(raw.trim());
+    is_digits(id) && !id.starts_with('0') && id.parse::<i64>().is_ok()
+}
+
+/// Tells if the JSON of a value is a list whose items are texts with a visible character. The list can be empty.
+fn has_only_texts(value: &Value) -> bool {
+    let mut raw = String::new();
+    if value.write(&mut raw, 0).is_err() {
+        return false;
+    }
+    let clock = Clock::unlimited();
+    let is_text = |raw: Raw<'_>| raw.read_text().is_some_and(|text| !text.trim().is_empty());
+    Raw::new(&raw, &clock).items(is_text)
+}
+
 /// Tells if a value is an object with at least one member. The value of the member can be null.
 fn has_fields(value: &Value) -> bool {
     match value {
@@ -623,7 +668,7 @@ fn has_fields(value: &Value) -> bool {
 }
 
 /// Tells if a value is a list with at least one item.
-fn has_items(value: &Value) -> bool {
+pub(crate) fn has_items(value: &Value) -> bool {
     match value {
         Value::List(list) => !list.is_empty(),
         Value::Json(json) => {

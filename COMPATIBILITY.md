@@ -16,13 +16,13 @@ The last complete run of the tests was with this version of HonkDB:
 
 | | |
 | --- | --- |
-| Commit | `0b3d48dad8311a0af79af78004641af5276a948796ba4181f2dfb8cfe4fa3041` |
+| Commit | `1bb5fe8d0517ac70cdddf0da8290171a2ff819bde6c24eacffa29b051a37e83a` |
 | Version | 0.2.0 |
 | SHA-256 of the program for the tests | `5d219b353fa64276f22cdd83ad4a8ae1cd180051ea0278a25d821def11dfc77b`, a debug build for Linux |
 | Shared cases of the API | 1.26, from the same commit |
 
 `conformance/` has an unchanged copy of the shared cases 1.26 and of `openapi.yaml`, from the commit
-`0b3d48dad8311a0af79af78004641af5276a948796ba4181f2dfb8cfe4fa3041`. `tests/conformance.rs` runs 437 of the 620 cases. Six
+`1bb5fe8d0517ac70cdddf0da8290171a2ff819bde6c24eacffa29b051a37e83a`. `tests/conformance.rs` runs 448 of the 620 cases. Six
 of them need the signature of a person, and the test sends these without the client. It lists each of the others with
 the reason, for example because the client writes the header itself.
 
@@ -66,12 +66,13 @@ The client refuses an empty part of a note, null in its place, a vector without 
 without a version, before it sends them. `OWN_BLANK` and `OWN_VERSION` in `tests/conformance.rs` have the names of these
 shared cases.
 
-The client does not have `record`, `ids` and `steps` of a recall yet, and does not show `record` and `cites` of a note.
-`NO_MEMBER` has the names of these cases.
+The client also refuses the `record` of a note or a recall that is not an id, an empty list of `ids`, and a blank text in
+`cites`.
 
 ### Content of a website
 
-A write can have the operations for it. The client has no call for the address `/v1/content` yet.
+The engine marks it as a draft. The version in the first table has `Client::content` and `content` in the results. An
+older server refuses the call. A write whose answer does not tell the results has `None` there, and it is saved.
 
 ### Export and load
 
