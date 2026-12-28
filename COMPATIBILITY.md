@@ -16,13 +16,13 @@ The last complete run of the tests was with this version of HonkDB:
 
 | | |
 | --- | --- |
-| Commit | `1bb5fe8d0517ac70cdddf0da8290171a2ff819bde6c24eacffa29b051a37e83a` |
+| Commit | `c24aa89345aaa9a456f275c2340da8b1e90da8eb6e93de4de13d2ff020eefbd8` |
 | Version | 0.2.0 |
-| SHA-256 of the program for the tests | `5d219b353fa64276f22cdd83ad4a8ae1cd180051ea0278a25d821def11dfc77b`, a debug build for Linux |
-| Shared cases of the API | 1.26, from the same commit |
+| SHA-256 of the program for the tests | `787a737e68953485f8f64a5d7ca6c0835f3e6a8d3489712b1811f742dc8762f3`, a debug build for Linux |
+| Shared cases of the API | 1.28, from the same commit |
 
-`conformance/` has an unchanged copy of the shared cases 1.26 and of `openapi.yaml`, from the commit
-`1bb5fe8d0517ac70cdddf0da8290171a2ff819bde6c24eacffa29b051a37e83a`. `tests/conformance.rs` runs 448 of the 620 cases. Six
+`conformance/` has an unchanged copy of the shared cases 1.28 and of `openapi.yaml`, from the commit
+`c24aa89345aaa9a456f275c2340da8b1e90da8eb6e93de4de13d2ff020eefbd8`. `tests/conformance.rs` runs 448 of the 620 cases. Six
 of them need the signature of a person, and the test sends these without the client. It lists each of the others with
 the reason, for example because the client writes the header itself.
 
