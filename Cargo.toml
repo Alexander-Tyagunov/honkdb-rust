@@ -5,9 +5,13 @@ edition = "2024"
 rust-version = "1.85"
 description = "The client for a HonkDB server"
 license = "Apache-2.0"
+homepage = "https://honkdb.com/sdk/rust"
+documentation = "https://docs.rs/honkdb"
+readme = "README.md"
+keywords = ["database", "client", "honkdb", "agents"]
+categories = ["database"]
 repository = "https://github.com/Alexander-Tyagunov/honkdb-rust"
-publish = false
-exclude = ["/conformance", "/scripts", "/tests/conformance.rs"]
+exclude = ["/.github", "/assets", "/conformance", "/scripts", "/tests/conformance.rs"]
 
 [dependencies]
 httparse = "1.10.1"

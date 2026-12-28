@@ -4,7 +4,7 @@
 
 The client uses version 1 of the HTTP API of HonkDB.
 
-The client needs HonkDB 0.2.0 or later, which is not released yet. The server must return the header
+The client needs HonkDB 0.2.0 or later. The first release is 0.3.0. The server must return the header
 `Honk-Request-Check`. Some test builds with the number 0.1.0 also send the header. So the client does not compare
 versions: it checks the header of each answer.
 
