@@ -14,6 +14,7 @@
 </p>
 
 <p align="center">
+  <a href="https://crates.io/crates/honkdb"><img src="https://img.shields.io/crates/v/honkdb?label=crates.io&color=2f8f5b" alt="The version on crates.io"></a>
   <a href="#compatibility"><img src="https://img.shields.io/badge/state-before%201.0-d98a1f" alt="State: before version 1.0"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/licence-Apache%202.0-3f70f2" alt="Licence: Apache 2.0"></a>
   <a href="#compatibility"><img src="https://img.shields.io/badge/Rust-1.85%20or%20later-9c6b43" alt="Rust 1.85 or later"></a>
