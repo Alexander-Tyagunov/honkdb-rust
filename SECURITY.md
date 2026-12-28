@@ -5,7 +5,7 @@
 Open a private report with **Security > Report a vulnerability** on the GitHub page of this repository. Please do
 not open a public issue. Do not add a real token or real data.
 
-There is no release yet, so only the newest commit gets corrections.
+Only the newest version gets corrections.
 
 ## What the client protects
 
