@@ -23,8 +23,10 @@ fn the_guide_has_the_text_of_the_examples() {
 }
 
 #[test]
-fn the_readme_has_the_text_of_the_first_example() {
-    let example = read("examples/query.rs");
-    let code = example.split_once("\n\n").unwrap().1;
-    assert!(read("README.md").contains(&format!("```rust\n{code}```\n")));
+fn the_readme_has_the_text_of_the_first_examples() {
+    for name in ["query", "edit"] {
+        let example = read(&format!("examples/{name}.rs"));
+        let code = example.split_once("\n\n").unwrap().1;
+        assert!(read("README.md").contains(&format!("```rust\n{code}```\n")), "{name}");
+    }
 }
