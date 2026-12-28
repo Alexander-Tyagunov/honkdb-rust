@@ -1,8 +1,8 @@
 # Builds the package, and publishes it only when a person asks for that.
 #
 # A normal run builds and checks. With "publish", the second job sends the same files
-# to crates.io. It waits
-# for a yes in the environment "release", and it builds nothing. Nothing here starts by itself.
+# to crates.io. It waits for a yes in the environment "release", and it builds nothing.
+# Nothing here starts by itself.
 name: Release
 
 on:
@@ -57,18 +57,25 @@ jobs:
     permissions:
       id-token: write
     steps:
+      # GitHub makes a missing environment without any protection. The owner sets this variable
+      # in the environment, after its reviewer and its branch.
+      - name: Stop when the environment is not ready
+        env:
+          READY: ${{ vars.RELEASE_READY }}
+        run: test "$READY" = yes
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: package
-          path: dist/
+          # Not in the checkout: Cargo refuses a folder with files that are not in a commit.
+          path: ${{ runner.temp }}/dist/
       - name: Compare the files with those of the first job
         env:
           SUMS: ${{ needs.build.outputs.sums }}
         run: |
-          cd dist
+          cd "$RUNNER_TEMP/dist"
           test "$(sha256sum -- *)" = "$SUMS"
       - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
         id: auth
@@ -82,7 +89,7 @@ jobs:
           rustup toolchain install 1.100.1 --profile minimal
           rustup default 1.100.1
           env -u CARGO_REGISTRY_TOKEN cargo package --locked --no-verify --target-dir "$RUNNER_TEMP/target"
-          cmp "$RUNNER_TEMP"/target/package/*.crate dist/*.crate
+          cmp "$RUNNER_TEMP"/target/package/*.crate "$RUNNER_TEMP"/dist/*.crate
           cargo publish --locked --no-verify --target-dir "$RUNNER_TEMP/target"
 
   # The tag and the page of the version on GitHub, after the package is public.
