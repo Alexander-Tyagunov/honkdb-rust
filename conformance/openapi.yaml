@@ -878,10 +878,10 @@ components:
                 "400": [invalid_request, invalid_query, invalid_input, invalid_value, unknown_name, same_name]
                 "401": [unauthorized]
                 "403": [forbidden, not_allowed, owner_only, wrong_signature]
-                "404": [not_found, record_not_found]
+                "404": [not_found, record_not_found, no_content]
                 "405": [method_not_allowed]
                 "408": [request_timeout]
-                "409": [id_exists, not_unique, broken_link, backup_running, no_backup_dir, no_views, already_used, role_in_use, cursor_expired, key_reused, record_changed, note_exists, roles_can_use, name_retired, saved_answer_unavailable]
+                "409": [id_exists, not_unique, broken_link, backup_running, no_backup_dir, no_views, content_exists, already_used, role_in_use, cursor_expired, key_reused, record_changed, note_exists, roles_can_use, name_retired, saved_answer_unavailable]
                 "413": [request_too_large]
                 "421": [wrong_host]
                 "422": [required, check_failed, query_too_large, query_timeout, result_too_large, write_too_large, too_many_renames]
@@ -1224,7 +1224,7 @@ components:
       description: >-
         An operation for the content of a website. docs/website.md explains them. The ids are JSON numbers. The answer
         has one member of content for each of them. A token with a role of the database needs the rights for the collections. Another
-        token needs the role admin for set_type, delete_type, publish, go_back and erase_version, or can try them with dry_run.
+        token needs the role admin for set_type, delete_type, set_settings, delete_settings, publish, go_back and erase_version, or can try them with dry_run.
       x-state: draft
       oneOf:
         - type: object
@@ -1249,11 +1249,27 @@ components:
             expected: { type: string, description: The SHA-256 of the definition that the client read }
         - type: object
           additionalProperties: false
+          required: [op, name, settings]
+          properties:
+            op: { const: set_settings }
+            name: { type: string }
+            settings: { type: array, items: { type: object }, description: "The settings that several types share. A type has them with use" }
+            expected: { type: [string, "null"], description: The SHA-256 of the settings that the client read. Settings that exist need it }
+        - type: object
+          additionalProperties: false
+          required: [op, name, expected]
+          properties:
+            op: { const: delete_settings }
+            name: { type: string }
+            expected: { type: string, description: The SHA-256 of the settings that the client read }
+        - type: object
+          additionalProperties: false
           required: [op, path, block]
           properties:
             op: { const: add_document }
             path: { type: string, description: "Such as blog/first, or index for the first page" }
             block: { $ref: "#/components/schemas/NewBlock" }
+            as: { type: [string, "null"], description: A name for the later operations of the same request. A document setting and a link can have it in place of an id }
         - type: object
           additionalProperties: false
           required: [op, document, path, seen]
@@ -1309,10 +1325,11 @@ components:
             seen: { type: [integer, "null"], description: The revision that the client read. A deleted document does not need it }
         - type: object
           additionalProperties: false
-          required: [op, documents, expected]
+          required: [op, expected]
           properties:
             op: { const: publish }
-            documents: { type: array, items: { type: integer } }
+            documents: { type: array, items: { type: integer }, description: The documents that go out }
+            remove: { type: array, items: { type: integer }, description: The documents that leave the site. Their drafts stay }
             expected: { type: [integer, "null"], description: "The version that visitors see now, or null for none" }
             sha256: { type: [string, "null"], description: From the answer of a dry run. Only a dry run can be without it }
             label: { type: [string, "null"] }
@@ -1329,6 +1346,170 @@ components:
           properties:
             op: { const: erase_version }
             version: { type: integer }
+    ContentDone:
+      description: >-
+        What one operation for the content of a website did. The server never adds the name of the operation: the entries have the
+        order of the operations.
+      x-state: draft
+      anyOf:
+        - $ref: "#/components/schemas/ContentTypeDone"
+        - type: object
+          description: delete_type
+          additionalProperties: false
+          required: [type]
+          properties:
+            type: { type: string }
+        - type: object
+          description: set_settings
+          additionalProperties: false
+          required: [settings, sha256, changed]
+          properties:
+            settings: { type: string, description: The name of the settings }
+            sha256: { type: string }
+            changed: { type: boolean, description: false when they were the same before }
+            types: { type: array, minItems: 1, items: { $ref: "#/components/schemas/ContentTypeDone" }, description: The types that use them. Missing when there are none }
+        - type: object
+          description: delete_settings
+          additionalProperties: false
+          required: [settings]
+          properties:
+            settings: { type: string }
+        - type: object
+          description: add_document
+          additionalProperties: false
+          required: [document, path, revision, blocks]
+          properties:
+            document: { type: integer }
+            path: { type: string }
+            revision: { $ref: "#/components/schemas/Count" }
+            blocks: { type: array, items: { type: integer }, description: "The ids of the new blocks, each one before the ones in it" }
+            names: { $ref: "#/components/schemas/ContentNames" }
+        - type: object
+          description: move_document
+          additionalProperties: false
+          required: [document, path, revision]
+          properties:
+            document: { type: integer }
+            path: { type: string }
+            revision: { $ref: "#/components/schemas/Count" }
+        - type: object
+          description: delete_document
+          additionalProperties: false
+          required: [document, revision, deleted]
+          properties:
+            document: { type: integer }
+            revision: { $ref: "#/components/schemas/Count" }
+            deleted: { $ref: "#/components/schemas/Count", description: The number of its blocks }
+        - type: object
+          description: restore_document
+          additionalProperties: false
+          required: [document, revision, block_count]
+          properties:
+            document: { type: integer }
+            revision: { $ref: "#/components/schemas/Count" }
+            block_count: { $ref: "#/components/schemas/Count" }
+            media_ids: { type: object, additionalProperties: { type: integer }, description: "For the id of a file in the version, its id in the draft now. Only the ones that are different" }
+            deleted_documents: { type: array, items: { type: integer }, description: The deleted documents that the draft links to }
+        - type: object
+          description: add_blocks
+          additionalProperties: false
+          required: [document, revision, blocks]
+          properties:
+            document: { type: integer }
+            revision: { $ref: "#/components/schemas/Count" }
+            blocks: { type: array, items: { type: integer } }
+            names: { $ref: "#/components/schemas/ContentNames" }
+        - type: object
+          description: set_block
+          additionalProperties: false
+          required: [block, revision, changed]
+          properties:
+            block: { type: integer }
+            revision: { $ref: "#/components/schemas/Count" }
+            changed: { type: boolean, description: false when the values were the same before }
+        - type: object
+          description: move_block
+          additionalProperties: false
+          required: [block, revision]
+          properties:
+            block: { type: integer }
+            revision: { $ref: "#/components/schemas/Count" }
+        - type: object
+          description: delete_block
+          additionalProperties: false
+          required: [block, revision, deleted]
+          properties:
+            block: { type: integer }
+            revision: { $ref: "#/components/schemas/Count" }
+            deleted: { $ref: "#/components/schemas/Count", description: "The number of blocks, with the ones in it" }
+        - type: object
+          description: publish
+          additionalProperties: false
+          required: [sha256, document_count, changes]
+          properties:
+            sha256: { type: string, description: The SHA-256 of the new version }
+            document_count: { $ref: "#/components/schemas/Count", description: All documents of the version }
+            changes: { type: array, items: { $ref: "#/components/schemas/ContentPublishChange" } }
+            version: { type: integer, description: The id of the new version. Missing in a dry run }
+            pages_with_old_types: { type: array, description: "Only in a dry run. Other pages that still have an earlier definition of a type", items: { type: object, additionalProperties: false, required: [document, path, type], properties: { document: { type: integer }, path: { type: string }, type: { type: string } } } }
+        - type: object
+          description: go_back
+          additionalProperties: false
+          required: [version, sha256]
+          properties:
+            version: { type: integer }
+            sha256: { type: string }
+        - type: object
+          description: erase_version
+          additionalProperties: false
+          required: [version, document_count, type_count, media_count]
+          properties:
+            version: { type: integer }
+            document_count: { $ref: "#/components/schemas/Count" }
+            type_count: { $ref: "#/components/schemas/Count" }
+            media_count: { $ref: "#/components/schemas/Count" }
+    ContentTypeDone:
+      description: What set_type did, also for a type that set_settings changed
+      x-state: draft
+      type: object
+      additionalProperties: false
+      required: [type, sha256, changed]
+      properties:
+        type: { type: string, description: The name of the type }
+        sha256: { type: string, description: The SHA-256 of the definition now }
+        changed: { type: boolean, description: false when the definition was the same before }
+    ContentNames:
+      description: For each name from as, the id of its block. Missing when the operation has no such name.
+      x-state: draft
+      type: object
+      additionalProperties: { type: integer }
+    ContentPublishChange:
+      x-state: draft
+      type: object
+      additionalProperties: false
+      required: [document, path, change]
+      properties:
+        document: { type: integer }
+        path: { type: string }
+        change: { enum: [new, changed, same, removed] }
+        still_in: { type: array, items: { type: integer }, description: "For removed, only in a dry run. The versions that still have it, of the last 20" }
+        block_count: { $ref: "#/components/schemas/Count", description: For new }
+        path_before: { type: string, description: "For changed, when the path is another one" }
+        changed_blocks:
+          description: "For changed. count has the number of the new, removed, changed and moved blocks"
+          type: object
+        media: { type: array, items: { type: integer }, description: "For changed. The media settings with another file than before, by the id of the file" }
+        changed_types: { type: array, items: { type: string }, description: For changed. The types with another definition than before }
+        files_as_uploaded:
+          description: The new files that nobody looked into
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [media, bytes]
+            properties:
+              media: { type: integer, description: The id of the file }
+              bytes: { $ref: "#/components/schemas/Count" }
     Revision:
       description: >-
         The revision of the document that the client read. If the same block changed after it, nothing is saved, and the error
@@ -1368,7 +1549,7 @@ components:
       type: object
       required: [ask]
       properties:
-        ask: { enum: [documents, outline, block, draft, drafts, preview, find, changes, types, versions, version, pages] }
+        ask: { enum: [documents, outline, block, draft, drafts, preview, find, changes, types, settings, versions, version, pages] }
     ContentAnswer:
       description: >-
         docs/website.md has the members for each ask. An answer about a draft has its revision. With next, there is more, and its
@@ -1555,7 +1736,7 @@ components:
         triggers: { type: array, items: { type: object } }
         ran: { type: array, x-state: draft, items: { $ref: "#/components/schemas/Ran" }, description: "Only with run, and never in a repeated answer" }
         notes: { type: array, x-state: draft, items: { $ref: "#/components/schemas/SavedNote" }, description: "One for each remember, and never in a repeated answer" }
-        content: { type: array, x-state: draft, items: { type: object }, description: "One for each change of the website content, in their order, and never in a repeated answer" }
+        content: { type: array, x-state: draft, items: { $ref: "#/components/schemas/ContentDone" }, description: "One for each change of the website content except create_content, in their order, and never in a repeated answer" }
     DryRun:
       type: object
       required: [committed, dry_run, types, records, more]
@@ -1594,7 +1775,7 @@ components:
         triggers: { type: array, items: { type: object } }
         ran: { type: array, x-state: draft, items: { $ref: "#/components/schemas/Ran" } }
         notes: { type: array, x-state: draft, items: { $ref: "#/components/schemas/SavedNote" } }
-        content: { type: array, x-state: draft, items: { type: object }, description: "One for each change of the website content, in their order" }
+        content: { type: array, x-state: draft, items: { $ref: "#/components/schemas/ContentDone" }, description: "One for each change of the website content except create_content, in their order" }
     Difference:
       type: object
       required: [collection, before, after]

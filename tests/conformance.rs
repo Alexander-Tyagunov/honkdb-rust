@@ -29,7 +29,7 @@ use serde_json::value::RawValue;
 use serde_json::{Value as Json, json};
 
 /// The version of the cases that this file knows.
-const VERSION: &str = "1.28";
+const VERSION: &str = "1.29";
 
 /// The header with the key of a write.
 const KEY: &str = "Idempotency-Key";

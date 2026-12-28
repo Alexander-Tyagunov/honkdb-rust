@@ -16,13 +16,13 @@ The last complete run of the tests was with this version of HonkDB:
 
 | | |
 | --- | --- |
-| Commit | `c24aa89345aaa9a456f275c2340da8b1e90da8eb6e93de4de13d2ff020eefbd8` |
-| Version | 0.2.0 |
-| SHA-256 of the program for the tests | `787a737e68953485f8f64a5d7ca6c0835f3e6a8d3489712b1811f742dc8762f3`, a debug build for Linux |
-| Shared cases of the API | 1.28, from the same commit |
+| Commit | `4332b492988cf1ffb2a193590e5095aea196536ab8b3c69ce7508ddfd84cd887` |
+| Version | 0.3.0, from after its release commit |
+| SHA-256 of the program for the tests | `2f37e6fed5a9c02d5f5d9efc8089da9b3e121a599d06e0a8da5b78659858c4c2`, a debug build for Linux |
+| Shared cases of the API | 1.29, from the same commit |
 
-`conformance/` has an unchanged copy of the shared cases 1.28 and of `openapi.yaml`, from the commit
-`c24aa89345aaa9a456f275c2340da8b1e90da8eb6e93de4de13d2ff020eefbd8`. `tests/conformance.rs` runs 448 of the 620 cases. Six
+`conformance/` has an unchanged copy of the shared cases 1.29 and of `openapi.yaml`, from the commit
+`4332b492988cf1ffb2a193590e5095aea196536ab8b3c69ce7508ddfd84cd887`. `tests/conformance.rs` runs 448 of the 620 cases. Six
 of them need the signature of a person, and the test sends these without the client. It lists each of the others with
 the reason, for example because the client writes the header itself.
 

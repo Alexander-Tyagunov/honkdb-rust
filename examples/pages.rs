@@ -9,7 +9,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut members = Record::new();
     loop {
         let part = db.content("pages", &members)?;
-        let answer: serde_json::Value = serde_json::from_str(part.answer.as_str())?;
+        let answer: serde_json::Value = part.answer.read()?;
         for page in answer["pages"].as_array().into_iter().flatten() {
             let address = page["address"].as_str().unwrap_or_default();
             println!("{address} {}", page["html"].is_string());

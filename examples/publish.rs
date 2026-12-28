@@ -2,34 +2,30 @@
 // `serde_json` gives null for a member that is not there.
 #![allow(clippy::indexing_slicing)]
 
-use honkdb::{Change, Client, Kind, Record, WriteOptions};
+use honkdb::website::{Publish, Published};
+use honkdb::{Client, Kind, Record, WriteOptions};
 use serde_json::Value;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let db = Client::new(&std::env::var("HONK_URL")?, &std::env::var("HONK_TOKEN")?)?;
-    let versions = db.content("versions", &Record::new())?;
-    let versions: Value = serde_json::from_str(versions.answer.as_str())?;
-    let outline = db.content("outline", &Record::from([("path", "index".into())]))?;
-    let outline: Value = serde_json::from_str(outline.answer.as_str())?;
-    let mut publish = Record::from([
-        ("expected", versions["live"].as_i64().into()),
-        ("documents", vec![outline["document"].as_i64()].into()),
-    ]);
+    let versions: Value = db.content("versions", &Record::new())?.answer.read()?;
+    let place = Record::from([("path", "index".into())]);
+    let outline: Value = db.content("outline", &place)?.answer.read()?;
+    let document = outline["document"].as_i64().ok_or("no document")?;
+    let publish = Publish::new(versions["live"].as_i64()).documents([document]);
 
-    let tried = [Change::operation("publish", publish.clone())];
-    let tried = db.dry_run(&tried, &WriteOptions::new())?.content.unwrap_or_default();
-    let tried: Value = serde_json::from_str(tried.first().ok_or("no result")?.as_str())?;
-    for page in tried["changes"].as_array().into_iter().flatten() {
-        let text = |name: &str| page[name].as_str().unwrap_or_default();
-        println!("{} {}", text("path"), text("change"));
+    let tried = db.dry_run(&[publish.clone().into()], &WriteOptions::new())?;
+    let tried = tried.content.unwrap_or_default();
+    let tried = Published::try_from(tried.first().ok_or("no result")?)?;
+    for page in &tried.changes {
+        println!("{} {}", page.path, page.change);
     }
     // Show the changes to a person here. The hash stops the publish when a draft changed since then.
-    publish.insert("sha256", tried["sha256"].as_str());
-    match db.write(&[Change::operation("publish", publish)], &WriteOptions::new()) {
+    match db.write(&[publish.sha256(tried.sha256).into()], &WriteOptions::new()) {
         Ok(saved) => {
             let done = saved.content.unwrap_or_default();
-            let done: Value = serde_json::from_str(done.first().ok_or("no result")?.as_str())?;
-            println!("version {}", done["version"]);
+            let done = Published::try_from(done.first().ok_or("published, without a result")?)?;
+            println!("version {}", done.version.ok_or("published, without a version")?);
         }
         Err(error) if error.kind() == Kind::UnknownOutcome => {
             return Err("Published or not: ask for the versions first.".into());
