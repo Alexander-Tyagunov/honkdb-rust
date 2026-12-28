@@ -31,18 +31,18 @@ fn start() -> (RealServer, String) {
 /// A proxy that forwards the first write, sends `changes` itself, and then loses the answer to the first write.
 fn changing(server: &RealServer, token: &str, changes: Vec<Change>) -> Server {
     let db = Client::new(&server.url(), token).unwrap();
-    proxy(address(server), move |request, address| {
-        assert_saved(&forward(request, address));
+    doing(server, move || {
         db.write(&changes, &WriteOptions::new()).unwrap();
-        Reply::nothing(request)
     })
 }
 
-/// Sets the only role of the database, or none.
-fn set_role(rule: Option<&str>) -> Change {
-    let role = |rule: &str| Record::from([("name", "own".into()), ("rule", rule.into())]);
-    let roles: Vec<Record> = rule.map(role).into_iter().collect();
-    Change::operation("set_roles", [("roles", roles.into())])
+/// The same with something else between the first write and the loss of its answer.
+fn doing(server: &RealServer, act: impl Fn() + Send + Sync + 'static) -> Server {
+    proxy(address(server), move |request, address| {
+        assert_saved(&forward(request, address));
+        act();
+        Reply::nothing(request)
+    })
 }
 
 fn address(server: &RealServer) -> String {
@@ -242,21 +242,24 @@ fn a_repeated_rename_does_not_tell_what_it_did() {
 #[test]
 #[ignore = "needs HONK_BIN"]
 fn a_saved_write_of_a_client_without_its_right_is_reported_as_saved() {
-    // Without the whole role, the server does not answer the question about keys either. So the client does not send the
+    // Without the user, the server does not answer the question about keys either. So the client does not send the
     // write again, and does not know that it is saved.
     let ways =
         [(Some("read things"), Kind::SavedAnswerUnavailable, 2), (None, Kind::UnknownOutcome, 1)];
     for (rule, kind, tries) in ways {
         for is_edit in [false, true] {
             let (server, admin) = start();
+            let server = Arc::new(server);
             let direct = Client::new(&server.url(), &admin).unwrap();
-            let setup = [
-                set_role(Some("write things")),
-                Change::insert("things", Record::from([("n", 1.into())])),
-            ];
-            direct.write(&setup, &WriteOptions::new()).unwrap();
+            insert(&direct, 1).unwrap();
+            let owner = server.person("owner", "admin", "none");
+            owner.set_role("own", "write things");
             let token = server.named_token("anna", "own");
-            let proxy = changing(&server, &admin, vec![set_role(rule)]);
+            let real = Arc::clone(&server);
+            let proxy = doing(&server, move || match rule {
+                Some(rule) => owner.set_role("own", rule),
+                None => real.remove_user("anna"),
+            });
             let db = client(&proxy, &token);
             let mut runs = 0;
             let error = if is_edit {

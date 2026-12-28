@@ -29,6 +29,20 @@
 {"kind": "operation", "name": "create_memory", "desktop": "no: the app only shows the memory", "web": "no: the app only shows the memory", "mcp": "no: the first note makes the memory", "sdk": "raw"}
 {"kind": "operation", "name": "remember", "desktop": "no: the app only shows the memory", "web": "no: the app only shows the memory", "mcp": "no: it has its own tool remember", "sdk": "yes"}
 {"kind": "operation", "name": "forget", "desktop": "no: the app only shows the memory", "web": "no: the app only shows the memory", "mcp": "no: it has its own tool forget", "sdk": "yes"}
+{"kind": "operation", "name": "create_content", "desktop": "no: only the honk command and the API change the content of a website", "web": "no: only the honk command and the API change the content of a website", "mcp": "no: only the owner makes the collections", "sdk": "raw"}
+{"kind": "operation", "name": "set_type", "desktop": "no: only the honk command and the API change the content of a website", "web": "no: only the honk command and the API change the content of a website", "mcp": "no: it has its own tool edit_content", "sdk": "raw"}
+{"kind": "operation", "name": "delete_type", "desktop": "no: only the honk command and the API change the content of a website", "web": "no: only the honk command and the API change the content of a website", "mcp": "no: it has its own tool edit_content", "sdk": "raw"}
+{"kind": "operation", "name": "add_document", "desktop": "no: only the honk command and the API change the content of a website", "web": "no: only the honk command and the API change the content of a website", "mcp": "no: it has its own tool edit_content", "sdk": "raw"}
+{"kind": "operation", "name": "move_document", "desktop": "no: only the honk command and the API change the content of a website", "web": "no: only the honk command and the API change the content of a website", "mcp": "no: it has its own tool edit_content", "sdk": "raw"}
+{"kind": "operation", "name": "delete_document", "desktop": "no: only the honk command and the API change the content of a website", "web": "no: only the honk command and the API change the content of a website", "mcp": "no: it has its own tool edit_content", "sdk": "raw"}
+{"kind": "operation", "name": "add_blocks", "desktop": "no: only the honk command and the API change the content of a website", "web": "no: only the honk command and the API change the content of a website", "mcp": "no: it has its own tool edit_content", "sdk": "raw"}
+{"kind": "operation", "name": "set_block", "desktop": "no: only the honk command and the API change the content of a website", "web": "no: only the honk command and the API change the content of a website", "mcp": "no: it has its own tool edit_content", "sdk": "raw"}
+{"kind": "operation", "name": "move_block", "desktop": "no: only the honk command and the API change the content of a website", "web": "no: only the honk command and the API change the content of a website", "mcp": "no: it has its own tool edit_content", "sdk": "raw"}
+{"kind": "operation", "name": "delete_block", "desktop": "no: only the honk command and the API change the content of a website", "web": "no: only the honk command and the API change the content of a website", "mcp": "no: it has its own tool edit_content", "sdk": "raw"}
+{"kind": "operation", "name": "restore_document", "desktop": "no: only the honk command and the API change the content of a website", "web": "no: only the honk command and the API change the content of a website", "mcp": "no: it has its own tool edit_content", "sdk": "raw"}
+{"kind": "operation", "name": "publish", "desktop": "no: only the honk command and the API change the content of a website", "web": "no: only the honk command and the API change the content of a website", "mcp": "no: it has its own tool edit_content", "sdk": "raw"}
+{"kind": "operation", "name": "go_back", "desktop": "no: only the honk command and the API change the content of a website", "web": "no: only the honk command and the API change the content of a website", "mcp": "no: it has its own tool edit_content", "sdk": "raw"}
+{"kind": "operation", "name": "erase_version", "desktop": "no: only the honk command and the API change the content of a website", "web": "no: only the honk command and the API change the content of a website", "mcp": "no: an agent must not erase", "sdk": "raw"}
 {"kind": "address", "name": "/healthz", "sdk": "yes"}
 {"kind": "address", "name": "/readyz", "sdk": "yes"}
 {"kind": "address", "name": "/metrics", "sdk": "no: for the program that watches the server"}
@@ -47,6 +61,11 @@
 {"kind": "address", "name": "/mcp", "sdk": "no: for agents"}
 {"kind": "address", "name": "/v1/pattern", "sdk": "yes"}
 {"kind": "address", "name": "/v1/recall", "sdk": "yes"}
+{"kind": "address", "name": "/v1/join", "sdk": "no: for the honk command and the web view"}
+{"kind": "address", "name": "/v1/sign", "sdk": "no: for the honk command and the web view"}
+{"kind": "address", "name": "/v1/renew", "sdk": "no: for the honk command and the web view"}
+{"kind": "address", "name": "/v1/users", "sdk": "no: for the honk command and the web view"}
+{"kind": "address", "name": "/v1/content", "sdk": "later: each SDK gets it with its next version"}
 {"kind": "word", "name": "where", "desktop": "yes", "web": "yes", "mcp": "yes"}
 {"kind": "word", "name": "select", "desktop": "yes", "web": "yes", "mcp": "yes"}
 {"kind": "word", "name": "sort", "desktop": "yes", "web": "yes", "mcp": "yes"}

@@ -24,10 +24,6 @@ fn new_fields_and_the_roles_that_can_use_them() {
     let server = RealServer::start("new");
     let (admin, writer) = (server.client("admin"), server.client("write"));
     let none = WriteOptions::new();
-    let own = Record::from([
-        ("name", "own".into()),
-        ("rule", "read products; write orders where owner = me()".into()),
-    ]);
     let setup = [
         create("products", vec![field("name", "string")]),
         create("orders", vec![field("owner", "string"), field("product", "link products")]),
@@ -35,9 +31,9 @@ fn new_fields_and_the_roles_that_can_use_them() {
         Change::insert("products", Record::from([("name", "Desk".into())])),
         Change::insert("orders", Record::from([("owner", "anna".into()), ("product", 1.into())])),
         Change::insert("notes", Record::from([("text", "a".into())])),
-        Change::operation("set_roles", [("roles", vec![own].into())]),
     ];
     admin.write(&setup, &none).unwrap();
+    server.set_role("own", "read products; write orders where owner = me()");
     // The role must be there before its token.
     let anna = Client::new(&server.url(), &server.named_token("anna", "own")).unwrap();
 

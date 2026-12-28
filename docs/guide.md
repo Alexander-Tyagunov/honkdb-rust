@@ -264,6 +264,10 @@ in the answer.
 and with their exact JSON. A newer server can warn you there. `{:?}` shows only the names of these members, and no error
 has them. They can have data, so do not write their values to a log.
 
+**A client cannot change roles, triggers or scheduled actions.** The server refuses it with the code `not_allowed`, also
+for a token with the role `admin`, because such a change needs the signature of a
+[person](https://github.com/Alexander-Tyagunov/HonkDB/blob/main/docs/users.md). A dry run of it works.
+
 ### Load many records
 
 `load` saves many inserts, updates and deletes in one transaction: all of them, or none. Its limit is much larger than
@@ -548,6 +552,9 @@ The client does not check this itself.
 - **Only a token with the role `admin` makes the memory**, with its first `remember` or with
   `Change::operation("create_memory", Record::new())`. Before that, others get the status 403 with the code
   `not_allowed`.
+- A token with the role `read` or `write` also needs the
+  [right to the notes](https://github.com/Alexander-Tyagunov/HonkDB/blob/main/docs/users.md#notes-of-agents). Without it,
+  the server answers as if the database had no notes.
 - `remember` saves one note. `saved.notes` has its id, its version and `changed`, which is false when the same note was
   there already.
 - `about` is the name of a collection, and `also` has other words that find the note. The other parts are in the

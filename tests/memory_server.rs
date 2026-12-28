@@ -122,9 +122,7 @@ fn a_dry_run_does_not_tell_a_new_id() {
 fn notes_of_others_come_only_when_the_program_asks() {
     let (server, token) = start();
     let db = Client::new(&server.url(), &token).unwrap();
-    let own = [("name", "own".into()), ("rule", "write memories".into())];
-    let roles = Change::operation("set_roles", [("roles", vec![Record::from(own)].into())]);
-    db.write(&[roles], &none()).unwrap();
+    server.set_role("own", "write memories");
     // The role must be there before its token.
     let anna = Client::new(&server.url(), &server.named_token("anna", "own")).unwrap();
     anna.remember(&note("On Tuesday."), &none()).unwrap();

@@ -138,11 +138,8 @@ fn only_the_owner_can_use_an_old_name_again() {
 #[test]
 #[ignore = "needs HONK_BIN"]
 fn the_owner_sees_the_rules_with_a_new_text() {
-    let role =
-        |name: &str, rule: &str| Record::from([("name", name.into()), ("rule", rule.into())]);
-    let roles = vec![role("own", "read customers where phone = \"1\"")];
-    let set = Change::operation("set_roles", [("roles", roles.into())]);
-    let (server, admin, writer) = start(&[set]);
+    let (server, admin, writer) = start(&[]);
+    server.set_role("own", "read customers where phone = \"1\"");
     let anna = Client::new(&server.url(), &server.named_token("anna", "own")).unwrap();
     let rename = || Change::rename_field("customers", "phone", "mobile");
     assert_eq!(refusal(&writer, rename()), (Some(403), "owner_only".to_owned()));
