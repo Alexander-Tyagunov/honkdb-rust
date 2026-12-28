@@ -4,7 +4,7 @@
 
 The client uses version 1 of the HTTP API of HonkDB.
 
-The client needs HonkDB 0.2.0 or later. The first release is 0.3.0. The server must return the header
+The client needs HonkDB 0.2.0 or later. The first public version is 0.4.0. The server must return the header
 `Honk-Request-Check`. Some test builds with the number 0.1.0 also send the header. So the client does not compare
 versions: it checks the header of each answer.
 
@@ -16,10 +16,10 @@ The last complete run of the tests was with this version of HonkDB:
 
 | | |
 | --- | --- |
-| Commit | `4332b492988cf1ffb2a193590e5095aea196536ab8b3c69ce7508ddfd84cd887` |
-| Version | 0.3.0, from after its release commit |
-| SHA-256 of the program for the tests | `2f37e6fed5a9c02d5f5d9efc8089da9b3e121a599d06e0a8da5b78659858c4c2`, a debug build for Linux |
-| Shared cases of the API | 1.29, from the same commit |
+| Commit | `ec893b5a69fcf466d960de53884f1b69bc78a46bb745b020e20ad9dc4eea8e97` |
+| Version | 0.4.0 |
+| SHA-256 of the program for the tests | `b4cc5e3ad453207f63818de08849e0736850dda5ec346b37c322ed2a8007039b`, a debug build for Linux |
+| Shared cases of the API | 1.29, from the commit `4332b492988cf1ffb2a193590e5095aea196536ab8b3c69ce7508ddfd84cd887` |
 
 `conformance/` has an unchanged copy of the shared cases 1.29 and of `openapi.yaml`, from the commit
 `4332b492988cf1ffb2a193590e5095aea196536ab8b3c69ce7508ddfd84cd887`. `tests/conformance.rs` runs 448 of the 620 cases. Six
@@ -160,7 +160,7 @@ these two crates.
 
 ## Tested
 
-On 2026-12-28, all tests passed on Linux with an x86-64 processor, with Rust 1.100.1 and the version of HonkDB in the
+On 2026-12-28, all tests passed on Linux with an x86-64 processor, with Rust 1.97.0 and the version of HonkDB in the
 first table. This included the tests with a real server, the shared cases that this client can run, and the examples.
 The version before [agent memory](#agent-memory), which has [other names](#other-names), also passed `scripts/check.sh`
 on macOS with an ARM processor and Rust 1.88.0, with HonkDB at the commit
@@ -170,7 +170,7 @@ Not tested:
 
 - [New fields and hashes of files](#new-fields-and-hashes-of-files) with an older server. The tests use an imitation
 - [Agent memory](#agent-memory) on macOS
-- A released HonkDB 0.2.0
+- HonkDB 0.2.0 and 0.3.0, which were never public
 - Rust 1.85
 - Windows
 
