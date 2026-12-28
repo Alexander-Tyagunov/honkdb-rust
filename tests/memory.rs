@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use common::{CHECK, Reply, Request, SAVED, Server, TOKEN};
 use honkdb::{
     Change, Client, Date, Decimal, DryRunResult, Error, Json, Kind, NewNote, Options, Recall,
-    RecallResult, Record, Timestamp, Until, Value, Vector, WriteOptions, WriteResult,
+    RecallResult, RecallStep, Record, Timestamp, Until, Value, Vector, WriteOptions, WriteResult,
 };
 
 const KEY: &str = "Idempotency-Key";
@@ -311,7 +311,9 @@ fn a_wrong_version_is_not_sent() {
 
     // The server reads such a value as "left out", and a note without its space is for everybody.
     let of_part = "an optional part of the note is empty or null";
-    for part in ["also", "about", "space", "source", "pinned", "until", "links", "vector"] {
+    for part in [
+        "also", "about", "space", "source", "pinned", "until", "links", "vector", "record", "cites",
+    ] {
         in_a_write(raw("remember", part, Some(Value::Null)), of_part, part);
         in_a_write(raw("remember", part, Some(json(" null "))), of_part, part);
     }
@@ -893,6 +895,175 @@ fn recall_reads_the_links_of_a_note() {
         assert_eq!(error.kind(), Kind::Protocol, "{wrong}");
         assert_hides(&error);
     }
+}
+
+#[test]
+fn the_record_and_the_citations_send_exactly_these_bytes() {
+    let server = Server::start(|request| match request.path.as_str() {
+        "/v1/recall" => Reply::json(request, recalled("")),
+        _ => Reply::json(request, saved(Some(ONE))),
+    });
+    let db = server.client();
+    let new = note().about("customers").record(i64::MAX).cites(["orders/17"]);
+    db.remember(&new, &none()).unwrap();
+    db.remember(&note().cites(Vec::<String>::new()), &none()).unwrap();
+    db.recall(&Recall::new().about("orders").record(7).ids([1, 2]).steps(true)).unwrap();
+    // The server decides about a record without its collection.
+    db.recall(&Recall::new().record(7).steps(false)).unwrap();
+    let bodies: Vec<String> =
+        server.requests().iter().map(|request| request.text().to_owned()).collect();
+    let expected = [
+        concat!(
+            r#"{"changes":[{"op":"remember","about":"customers","cites":["orders/17"],"#,
+            r#""record":9223372036854775807,"text":"On Tuesday.","topic":"delivery days"}]}"#,
+        ),
+        r#"{"changes":[{"op":"remember","cites":[],"text":"On Tuesday.","topic":"delivery days"}]}"#,
+        r#"{"about":"orders","ids":[1,2],"record":7,"steps":true}"#,
+        r#"{"record":7,"steps":false}"#,
+    ];
+    assert_eq!(bodies, expected);
+}
+
+#[test]
+fn a_wrong_record_or_citation_is_not_sent() {
+    let server = Server::with_json(SAVED);
+    let db = server.client();
+    let refused = |result: Result<(), Error>, way: &str| {
+        let error = result.unwrap_err();
+        assert_eq!((error.kind(), error.status()), (Kind::Request, None), "{way}: {error}");
+        assert_hides(&error);
+    };
+    for id in [0, -1, i64::MIN] {
+        let way = id.to_string();
+        refused(db.remember(&note().record(id), &none()).map(drop), &way);
+        refused(db.recall(&Recall::new().about("a").record(id)).map(drop), &way);
+        refused(db.recall(&Recall::new().ids([1, id])).map(drop), &way);
+    }
+    refused(db.recall(&Recall::new().ids([])).map(drop), "no ids");
+    for blank in ["", " \n"] {
+        refused(db.remember(&note().cites(["orders/17", blank]), &none()).map(drop), blank);
+    }
+    let json = |text: &str| Value::from(Json::parse(text).unwrap());
+    let raw = |member: &str, value: Value| {
+        let args = [("topic", "a".into()), ("text", "b".into()), (member, value)];
+        Change::operation("remember", args)
+    };
+    for value in [
+        "".into(),
+        "01".into(),
+        "orders/17".into(),
+        "9223372036854775808".into(),
+        true.into(),
+        1.0.into(),
+        vec![1].into(),
+        Record::new().into(),
+        json("null"),
+        json("1e0"),
+    ] {
+        let way = format!("the record {value:?}");
+        refused(db.write(&[raw("record", value.clone())], &none()).map(drop), &way);
+        refused(db.dry_run(&[raw("record", value)], &none()).map(drop), &way);
+    }
+    for value in [
+        "orders/17".into(),
+        vec![1].into(),
+        vec![Some("a/1"), None].into(),
+        Record::new().into(),
+        json("null"),
+        json(r#"["a/1",""]"#),
+        json(r#"{"a":"a/1"}"#),
+    ] {
+        let way = format!("the citations {value:?}");
+        refused(db.write(&[raw("cites", value)], &none()).map(drop), &way);
+    }
+    assert_eq!(server.connections(), 0);
+    for (member, value) in
+        [("record", json("3")), ("record", "3".into()), ("cites", json(r#" ["a/1"]"#))]
+    {
+        db.write(&[raw(member, value)], &none()).unwrap();
+    }
+}
+
+#[test]
+fn recall_reads_the_record_and_the_citations_of_a_note() {
+    let with =
+        |members: &[(&str, &str)]| recall(&recalled(&note_with(&[&NOTE[..], members].concat())));
+    let found = with(&[("record", r#""8""#), ("cites", r#"["orders/17"]"#)]).unwrap();
+    assert_eq!(found.notes[0].record, Some(8));
+    assert_eq!(found.notes[0].cites, ["orders/17"]);
+    let found = with(&[]).unwrap();
+    assert_eq!((found.notes[0].record, found.notes[0].cites.len()), (None, 0));
+    for (member, wrong) in [
+        ("record", r#""0""#),
+        ("record", "8"),
+        ("record", "null"),
+        ("record", r#""private/7""#),
+        ("cites", "null"),
+        ("cites", r#""private/7""#),
+        ("cites", "[1]"),
+    ] {
+        let error = with(&[(member, wrong)]).unwrap_err();
+        assert_eq!(error.kind(), Kind::Protocol, "{member}: {wrong}");
+        assert_hides(&error);
+    }
+}
+
+#[test]
+fn recall_reads_its_steps() {
+    let with = |steps: &str| {
+        recall(&format!(r#"{{"notes":[],"more":0,"from_others":0,"steps":{steps}}}"#))
+    };
+    let start = r#"{"record":"private/17","by":"start"}"#;
+    let found = with(&format!(
+        "[{start},{},{},{}]",
+        r#"{"record":"customers/3","by":"data","from":0}"#,
+        r#"{"note":"9007199254740993","by":"words","from":1,"score":4.21}"#,
+        r#"{"note":"5","by":"a later way","score":0,"new":1}"#,
+    ))
+    .unwrap();
+    type Seen<'a> = (Option<i64>, Option<&'a str>, &'a str, Option<usize>, Option<f64>);
+    fn see(step: &RecallStep) -> Seen<'_> {
+        (step.note, step.record.as_deref(), &step.by, step.from, step.score)
+    }
+    let seen: Vec<Seen<'_>> = found.steps.iter().map(see).collect();
+    let expected = [
+        (None, Some("private/17"), "start", None, None),
+        (None, Some("customers/3"), "data", Some(0), None),
+        (Some(9_007_199_254_740_993), None, "words", Some(1), Some(4.21)),
+        (Some(5), None, "a later way", None, Some(0.0)),
+    ];
+    assert_eq!(seen, expected);
+    hides(&format!("{:?}{found:?}", found.steps));
+    // The server leaves out an empty list.
+    assert!(recall(&recalled("")).unwrap().steps.is_empty());
+    for wrong in [
+        "null",
+        "1",
+        r#"{"by":"start"}"#,
+        r#"{"record":"private/1"}"#,
+        r#"{"record":"a/1","note":"1","by":"x"}"#,
+        r#"{"record":1,"by":"x"}"#,
+        r#"{"record":"","by":"x"}"#,
+        r#"{"record":null,"note":"1","by":"x"}"#,
+        r#"{"note":1,"by":"x"}"#,
+        r#"{"note":"0","by":"x"}"#,
+        r#"{"record":"a/1","by":null}"#,
+        r#"{"record":"a/1","by":"x","score":"1"}"#,
+        r#"{"record":"a/1","by":"x","score":null}"#,
+        r#"{"record":"a/1","by":"x","score":1e999}"#,
+        // A program follows the steps back, so this must come to an end.
+        r#"{"record":"a/1","by":"x","from":1}"#,
+        r#"{"record":"a/1","by":"x","from":2}"#,
+        r#"{"record":"a/1","by":"x","from":-1}"#,
+        r#"{"record":"a/1","by":"x","from":"0"}"#,
+        r#"{"record":"a/1","by":"x","from":null}"#,
+        r#"{"record":"a/1","by":"x","from":0.0}"#,
+    ] {
+        let error = with(&format!("[{start},{wrong}]")).unwrap_err();
+        assert_eq!((error.kind(), error.op()), (Kind::Protocol, Some("recall")), "{wrong}");
+        assert_hides(&error);
+    }
+    assert!(with("null").is_err() && with("{}").is_err());
 }
 
 #[test]

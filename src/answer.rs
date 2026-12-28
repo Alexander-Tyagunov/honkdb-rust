@@ -6,6 +6,7 @@ use std::fmt;
 use std::time::Duration;
 
 use crate::Timestamp;
+use crate::content;
 use crate::error::Error;
 use crate::files::FileInfo;
 use crate::json::{self, Body, Object, Raw};
@@ -28,6 +29,7 @@ const WRITE_MEMBERS: &[&str] = &[
     "added_fields",
     "change",
     "committed",
+    "content",
     "defaults",
     "defaults_complete",
     "inserted_ids",
@@ -43,6 +45,7 @@ const WRITE_MEMBERS: &[&str] = &[
 const DRY_RUN_MEMBERS: &[&str] = &[
     "added_fields",
     "committed",
+    "content",
     "dry_run",
     "more",
     "older_versions",
@@ -155,11 +158,14 @@ pub struct WriteResult {
     /// not tell them. Then: **The whole write is saved. Do not send it again. Read the notes with recall if you need
     /// their id.**
     pub notes: Option<Vec<SavedNote>>,
+    /// The results of the operations on the content of a website, in their order, for example with the id of a new
+    /// document. `None` means "not told", as for `notes`: the whole write is saved, so do not send it again.
+    pub content: Option<Vec<Json>>,
     /// The triggers that ran, as JSON.
     pub triggers: Option<Json>,
     /// Is true when this is the answer to an earlier try of the same write, which the server kept. The changes
     /// are saved one time. Such an answer has no `defaults`, no `triggers`, no `added_fields`, no
-    /// `second_links`, no `renamed`, no `schema_kept` and no `notes`. See
+    /// `second_links`, no `renamed`, no `schema_kept`, no `notes` and no `content`. See
     /// [`Options::write_keys`](crate::Options::write_keys).
     pub replayed: bool,
     /// The members of the answer that this version does not read, by name, with their exact JSON. A newer server
@@ -378,6 +384,9 @@ pub struct DryRunResult {
     pub schema_kept: bool,
     /// What the write would do with its notes, as [`WriteResult::notes`].
     pub notes: Option<Vec<SavedNote>>,
+    /// The results that the operations on the content of a website would have, as [`WriteResult::content`]. That of
+    /// `publish` has the hash of what a person must see first.
+    pub content: Option<Vec<Json>>,
     /// The triggers that ran, as JSON.
     pub triggers: Option<Json>,
     /// The members of the answer that this version does not read, as [`WriteResult::other`].
@@ -673,6 +682,7 @@ pub(crate) fn read_write(
         schema_kept: schema_kept.or((!body.is_replayed).then_some(false)),
         note: answer.optional("note", Object::text)?,
         notes: memory::read_saved(&answer, sent, body.is_replayed, false)?,
+        content: content::read_results(&answer, sent)?,
         triggers: answer.get("triggers").map(Json::from_answer),
         replayed: body.is_replayed,
         other: read_other(body, WRITE_MEMBERS)?,
@@ -775,6 +785,7 @@ pub(crate) fn read_dry_run(
         roles_changed,
         schema_kept: answer.optional("schema_kept", Object::flag)?.unwrap_or(false),
         notes: memory::read_saved(&answer, sent, body.is_replayed, true)?,
+        content: content::read_results(&answer, sent)?,
         triggers: answer.get("triggers").map(Json::from_answer),
         other: read_other(body, DRY_RUN_MEMBERS)?,
         request_id,

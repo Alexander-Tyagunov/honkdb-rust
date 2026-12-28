@@ -5,7 +5,7 @@ mod common;
 
 use common::real::{RealServer, losing};
 use honkdb::{
-    Change, Client, Kind, NewNote, Options, Recall, Record, SavedNote, Vector, WriteOptions,
+    Change, Client, Kind, NewNote, Options, Query, Recall, Record, SavedNote, Vector, WriteOptions,
     WriteResult,
 };
 
@@ -167,4 +167,39 @@ fn a_vector_finds_a_note() {
     let ask = Recall::new().vector(Vector::new("test-model", [0.9, 0.1]));
     let found = db.recall(&ask).unwrap();
     assert_eq!(found.notes[0].topic, "delivery days");
+}
+
+#[test]
+#[ignore = "needs HONK_BIN with notes about a record"]
+fn a_recall_from_a_record_finds_the_note_of_another_one() {
+    let server = RealServer::start("demo");
+    let admin = server.client("admin");
+    admin.write(&[Change::operation("create_memory", Record::new())], &none()).unwrap();
+    let db = server.client("write");
+    let first = Query::new("orders | sort id | take 1 | select id, customer");
+    let row = db.query(&first).unwrap().rows.remove(0);
+    let (order, customer) = (row[0].as_int().unwrap(), row[1].as_int().unwrap());
+    let place = format!("orders/{order}");
+    let habit = NewNote::new("habit", "Pays late.").about("customers");
+    let general = NewNote::new("habit", "Most pay on time.").about("customers");
+    let habit = habit.record(customer).cites([place.as_str()]);
+    let habit = one(&db.remember(&habit, &none()).unwrap()).id.unwrap();
+    // The note about all of them can have the same topic.
+    let general = one(&db.remember(&general, &none()).unwrap()).id.unwrap();
+
+    let found = db.recall(&Recall::new().about("orders").record(order).steps(true)).unwrap();
+    let read = &found.notes[0];
+    assert_eq!((read.id, read.record), (habit, Some(customer)));
+    assert_eq!(read.cites, [place.as_str()]);
+    let [start, data, about, ..] = &found.steps[..] else { panic!("there are not three steps") };
+    assert_eq!((start.record.as_deref(), start.from), (Some(place.as_str()), None));
+    assert_eq!((data.record.clone(), data.from), (Some(format!("customers/{customer}")), Some(0)));
+    assert_eq!((about.note, about.from), (Some(habit), Some(1)));
+
+    let found = db.recall(&Recall::new().ids([general, 999])).unwrap();
+    assert_eq!(found.notes.iter().map(|note| note.id).collect::<Vec<_>>(), [general]);
+    let alone = db.recall(&Recall::new().record(order)).unwrap_err();
+    assert_eq!(alone.code(), Some("invalid_value"));
+    let missing = db.remember(&note("a").cites(["orders/999999"]), &none()).unwrap_err();
+    assert_eq!(missing.code(), Some("record_not_found"));
 }

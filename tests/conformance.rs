@@ -22,8 +22,8 @@ use common::{Reply, Request, SAVED, Server, TOKEN};
 use honkdb::{
     AddedField, Change, Client, Decimal, Error, ExpectedFile, FileHash, FilePlace, HistoryRequest,
     Kind, LoadOptions, NewFile, NewNote, Note, Param, Pattern, PatternResult, Query, QueryResult,
-    Recall, Record, Renamed, Roles, SavedNote, Schema, SchemaField, SchemaHistory, SecondLink,
-    State, Until, Value, Vector, WriteOptions,
+    Recall, RecallStep, Record, Renamed, Roles, SavedNote, Schema, SchemaField, SchemaHistory,
+    SecondLink, State, Until, Value, Vector, WriteOptions,
 };
 use serde_json::value::RawValue;
 use serde_json::{Value as Json, json};
@@ -55,7 +55,6 @@ const OWN_COMPARISON: &str =
 const OWN_BLANK: &str = "the client refuses an empty part of a note or a recall before it sends it";
 const OWN_ROWS: &str = "the client refuses `max_rows` for an export before it sends it";
 const OWN_VERSION: &str = "the client refuses to delete a note without its version";
-const NO_MEMBER: &str = "the client has no part for this member yet";
 const NO_NULL: &str = "a caller leaves a part out, and cannot send null in its place";
 const NUMBER_ID: &str = "an id is an integer here, so it cannot have a zero in front";
 const NO_KEY: &str = "the client makes its own Idempotency-Key";
@@ -169,23 +168,6 @@ const SKIPPED: &[(&str, &str, &[&str])] = &[
     ("memory", OWN_VERSION, &["memory: delete needs the version"]),
     ("memory", NO_NULL, &["memory: null is a missing member"]),
     ("memory", OWN_JSON, &["memory: an unknown member of a recall"]),
-    (
-        "memory",
-        NO_MEMBER,
-        &[
-            "memory: the note of one record",
-            "memory: a hidden record",
-            "memory: a record without its collection",
-            "memory: the way from a record",
-            "memory: the way of a question",
-            "memory: one note by its id",
-            "memory: a role gets no hidden note by its id",
-            "memory: a question finds a note without a common word",
-            "memory: a role gets no note about a hidden record",
-            "memory: the records that it cites",
-            "memory: a role gets only the records that it can read",
-        ],
-    ),
     ("pattern", OWN_JSON, &["an unknown member"]),
     ("pattern", ALWAYS_TOKEN, &["no token"]),
     // tests/write_keys.rs and tests/rename_server.rs test these with a key of the client.
@@ -720,11 +702,16 @@ fn send(db: &Client, case: &Json) -> Result<Json, Error> {
         }
         ("POST", "/v1/recall") => {
             let result = db.recall(&recall(case))?;
-            Ok(json!({
+            let mut shown = json!({
                 "notes": result.notes.iter().map(shown_note).collect::<Json>(),
                 "more": result.more,
                 "from_others": result.from_others,
-            }))
+            });
+            // The server leaves out an empty list.
+            if !result.steps.is_empty() {
+                shown["steps"] = result.steps.iter().map(shown_step).collect();
+            }
+            Ok(shown)
         }
         ("POST", "/v1/pattern") => {
             only(&["column", "pattern", "values"]);
@@ -963,6 +950,7 @@ fn recall(case: &Json) -> Recall {
         let text = || value.as_str().unwrap();
         let is_true = || value.as_bool().unwrap();
         let number = || u32::try_from(value.as_u64().unwrap()).unwrap();
+        let id = |id: &Json| id.as_i64().or_else(|| id.as_str()?.parse().ok()).unwrap();
         recall = match &**member {
             "text" => recall.text(text()),
             "topic" => recall.topic(text()),
@@ -971,6 +959,9 @@ fn recall(case: &Json) -> Recall {
             "pinned" => recall.pinned(is_true()),
             "from_others" => recall.from_others(is_true()),
             "limit" => recall.limit(number()),
+            "record" => recall.record(id(value)),
+            "ids" => recall.ids(list(value).iter().map(id)),
+            "steps" => recall.steps(is_true()),
             "max_bytes" => recall.max_bytes(number()),
             "vector" => {
                 let values = list(&value["values"]).iter().map(|value| value.as_f64().unwrap());
@@ -992,6 +983,23 @@ fn show_notes(shown: &mut Json, notes: &[SavedNote]) {
         json!({ "id": id, "version": note.version, "changed": note.changed })
     });
     shown["notes"] = notes.collect();
+}
+
+fn shown_step(step: &RecallStep) -> Json {
+    let mut shown = json!({ "by": step.by });
+    if let Some(note) = step.note {
+        shown["note"] = note.to_string().into();
+    }
+    if let Some(record) = &step.record {
+        shown["record"] = record.as_str().into();
+    }
+    if let Some(from) = step.from {
+        shown["from"] = from.into();
+    }
+    if let Some(score) = step.score {
+        shown["score"] = score.into();
+    }
+    shown
 }
 
 fn shown_note(note: &Note) -> Json {
@@ -1027,6 +1035,12 @@ fn shown_note(note: &Note) -> Json {
     }
     if !note.links.is_empty() {
         shown["links"] = note.links.iter().map(i64::to_string).collect::<Vec<_>>().into();
+    }
+    if let Some(record) = note.record {
+        shown["record"] = record.to_string().into();
+    }
+    if !note.cites.is_empty() {
+        shown["cites"] = note.cites.clone().into();
     }
     shown
 }
@@ -1533,6 +1547,20 @@ fn check_request(case: &Json, token: &str, request: &Request) {
                 for value in values.into_iter().flatten() {
                     *value = value.as_f64().unwrap().into();
                 }
+                // The contract permits an id as a number and as a text. The client writes a number.
+                let mut ids: Vec<&mut Json> = Vec::new();
+                for (member, value) in json.as_object_mut().unwrap() {
+                    if member == "record" {
+                        ids.push(value);
+                    } else if member == "ids" {
+                        ids.extend(value.as_array_mut().unwrap());
+                    }
+                }
+                for id in ids {
+                    if let Some(number) = id.as_str().and_then(|id| id.parse::<i64>().ok()) {
+                        *id = number.into();
+                    }
+                }
             }
         }
         assert_eq!(body, wanted, "{name}");
@@ -1598,7 +1626,6 @@ fn the_client_repeats_exactly_the_reads_of_the_contract() {
         ("GET", "/v1/rules"),
         ("GET", "/v1/users"),
         ("GET", "/v1/views"),
-        ("POST", "/v1/content"),
         ("POST", "/v1/join"),
         ("POST", "/v1/renew"),
         ("POST", "/v1/sign"),
@@ -1610,7 +1637,7 @@ fn the_client_repeats_exactly_the_reads_of_the_contract() {
     let none = WriteOptions::new();
     type Call<'a> = &'a dyn Fn(&Client) -> Result<(), Error>;
     let note = NewNote::new("a", "b");
-    let calls: [Call<'_>; 20] = [
+    let calls: [Call<'_>; 21] = [
         &|db| db.info().map(drop),
         &|db| db.describe().map(drop),
         &|db| db.schema().map(drop),
@@ -1623,6 +1650,7 @@ fn the_client_repeats_exactly_the_reads_of_the_contract() {
         &|db| db.remember(&note, &none).map(drop),
         &|db| db.forget(1, 1, &none).map(drop),
         &|db| db.recall(&Recall::new()).map(drop),
+        &|db| db.content("pages", &Record::new()).map(drop),
         &|db| db.try_pattern(&Pattern::new("a")).map(drop),
         &|db| db.history(&HistoryRequest::default()).map(drop),
         &|db| db.upload_file(&place, &NewFile::new("a.txt", "a")).map(drop),
@@ -1713,6 +1741,7 @@ const ADDRESSES: &[&str] = &[
     "/healthz",
     "/readyz",
     "/v1/backup",
+    "/v1/content",
     "/v1/describe",
     "/v1/export",
     "/v1/file",

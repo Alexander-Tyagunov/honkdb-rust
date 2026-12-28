@@ -42,6 +42,7 @@ mod address;
 mod answer;
 mod client;
 mod conn;
+mod content;
 mod edit;
 mod error;
 mod export;
@@ -67,11 +68,12 @@ pub use answer::{
     RecordChange, Renamed, Roles, SecondLink, ServerInfo, State, Stats, WriteResult,
 };
 pub use client::Client;
+pub use content::Content;
 pub use error::{Error, Kind};
 pub use export::Export;
 pub use files::{ExpectedFile, File, FileHash, FileInfo, FilePlace, NewFile};
 pub use load::{LoadDryRun, LoadOptions, LoadResult};
-pub use memory::{NewNote, Note, Recall, RecallResult, SavedNote, Until, Vector};
+pub use memory::{NewNote, Note, Recall, RecallResult, RecallStep, SavedNote, Until, Vector};
 pub use options::Options;
 pub use pattern::{Pattern, PatternColumn, PatternExample, PatternFit, PatternPart, PatternResult};
 pub use request::{Change, Param, Query, WriteOptions};

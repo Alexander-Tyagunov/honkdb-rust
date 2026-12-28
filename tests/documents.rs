@@ -13,11 +13,12 @@ fn the_guide_has_the_text_of_the_examples() {
     let guide = read("docs/guide.md");
     let blocks: Vec<&str> =
         guide.split("```rust\n").skip(1).map(|rest| rest.split_once("```").unwrap().0).collect();
-    let examples = ["query", "edit", "write", "files"].map(|name| {
-        let text = read(&format!("examples/{name}.rs"));
-        // The comment of the file is not in the guide.
-        text.split_once("\n\n").unwrap().1.to_owned()
-    });
+    let examples =
+        ["query", "edit", "write", "files", "pages", "publish", "memory_record"].map(|name| {
+            let text = read(&format!("examples/{name}.rs"));
+            // The comment of the file is not in the guide.
+            text.split_once("\n\n").unwrap().1.to_owned()
+        });
     assert_eq!(blocks, examples);
 }
 
