@@ -27,8 +27,8 @@
 {"kind": "operation", "name": "keep_history", "desktop": "yes", "web": "no: a stolen session must not erase", "mcp": "no: an agent must not erase", "sdk": "raw"}
 {"kind": "operation", "name": "remove_history", "desktop": "yes", "web": "no: a stolen session must not erase", "mcp": "no: an agent must not erase", "sdk": "raw"}
 {"kind": "operation", "name": "create_memory", "desktop": "no: the app only shows the memory", "web": "no: the app only shows the memory", "mcp": "no: the first note makes the memory", "sdk": "raw"}
-{"kind": "operation", "name": "remember", "desktop": "no: the app only shows the memory", "web": "no: the app only shows the memory", "mcp": "no: it has its own tool remember", "sdk": "yes"}
-{"kind": "operation", "name": "forget", "desktop": "no: the app only shows the memory", "web": "no: the app only shows the memory", "mcp": "no: it has its own tool forget", "sdk": "yes"}
+{"kind": "operation", "name": "remember", "desktop": "yes", "web": "no: the app only shows the memory", "mcp": "no: it has its own tool remember", "sdk": "yes"}
+{"kind": "operation", "name": "forget", "desktop": "yes", "web": "no: the app only shows the memory", "mcp": "no: it has its own tool forget", "sdk": "yes"}
 {"kind": "operation", "name": "create_content", "desktop": "no: only the honk command and the API change the content of a website", "web": "no: only the honk command and the API change the content of a website", "mcp": "no: only the owner makes the collections", "sdk": "raw"}
 {"kind": "operation", "name": "set_type", "desktop": "no: only the honk command and the API change the content of a website", "web": "no: only the honk command and the API change the content of a website", "mcp": "no: it has its own tool edit_content", "sdk": "raw"}
 {"kind": "operation", "name": "delete_type", "desktop": "no: only the honk command and the API change the content of a website", "web": "no: only the honk command and the API change the content of a website", "mcp": "no: it has its own tool edit_content", "sdk": "raw"}
@@ -65,7 +65,7 @@
 {"kind": "address", "name": "/v1/sign", "sdk": "no: for the honk command and the web view"}
 {"kind": "address", "name": "/v1/renew", "sdk": "no: for the honk command and the web view"}
 {"kind": "address", "name": "/v1/users", "sdk": "no: for the honk command and the web view"}
-{"kind": "address", "name": "/v1/content", "sdk": "later: each SDK gets it with its next version"}
+{"kind": "address", "name": "/v1/content", "sdk": "yes"}
 {"kind": "word", "name": "where", "desktop": "yes", "web": "yes", "mcp": "yes"}
 {"kind": "word", "name": "select", "desktop": "yes", "web": "yes", "mcp": "yes"}
 {"kind": "word", "name": "sort", "desktop": "yes", "web": "yes", "mcp": "yes"}
