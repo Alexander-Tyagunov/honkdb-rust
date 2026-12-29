@@ -16,9 +16,9 @@ The last complete run of the tests was with this version of HonkDB:
 
 | | |
 | --- | --- |
-| Commit | `ec893b5a69fcf466d960de53884f1b69bc78a46bb745b020e20ad9dc4eea8e97` |
-| Version | 0.4.0 |
-| SHA-256 of the program for the tests | `b4cc5e3ad453207f63818de08849e0736850dda5ec346b37c322ed2a8007039b`, a debug build for Linux |
+| Commit | `e3293df071407a8ef33d81de34f1b87ef18ac74fa86b739382afa2fae6274286` |
+| Version | 0.4.1 |
+| SHA-256 of the program for the tests | `0495a0c5b55d3bca280d62d731ebc7be9df2a4d9ac77346b7d58e42dbf0e8c74`, a debug build for Linux |
 | Shared cases of the API | 1.29, from the commit `4332b492988cf1ffb2a193590e5095aea196536ab8b3c69ce7508ddfd84cd887` |
 
 `conformance/` has an unchanged copy of the shared cases 1.29 and of `openapi.yaml`, from the commit
