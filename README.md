@@ -159,6 +159,8 @@ patterns, memory and website content. [COMPATIBILITY.md](COMPATIBILITY.md) says 
 - Use plain http only on the same computer, and start the server before the client. On a computer that other people use,
   don't leave a client running while the server is stopped.
 - Give the client a token with the smallest role that is sufficient, and never write the token into code.
+- A connection that you saved in the app of HonkDB or with `honk connection` is only for the programs of HonkDB. Make a
+  token of its own for your program, so that you can remove one without the other.
 - After a lost answer to a write, the change can be saved or not. Look for `Kind::UnknownOutcome`, and look
   at the data before you send it again.
 - TLS offers a post-quantum key exchange, and uses it when the server supports it. Certificates still have classical
